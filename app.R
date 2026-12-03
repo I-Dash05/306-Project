@@ -135,7 +135,7 @@ state_lookup <- tibble(
  colSums(is.na(oews_nat))
  colSums(is.na(oews_msa))
  ts_raw |> filter(is.na(value)) |> count(date)
-
+ 
  qcew <- qcew_raw |>
    filter(!str_ends(area_fips, "000"),        # state/US totals
           !str_ends(area_fips, "999"),        # unknown county
@@ -151,7 +151,7 @@ state_lookup <- tibble(
           h_pct10 > 0, h_median > 0, h_pct90 > 0) |>
    mutate(spread_ratio = h_pct90 / h_pct10,
           pay_skew     = h_mean / h_median)
-
+ 
  oews_msa_clean <- oews_msa |>
    filter(o_group == "detailed", tot_emp >= 30, h_median > 0) |>
    inner_join(oews_nat_clean |>
@@ -159,15 +159,15 @@ state_lookup <- tibble(
               by = join_by(occ_code)) |>
    mutate(metro_pay_premium = h_median / nat_median - 1)
  
+ unique(ts_raw$metric)       # the names you will pivot on
+ 
  ts_clean <- ts_raw |>
-   filter(!is.na(value)) |>
-   pivot_wider(names_from = series, values_from = value) |>
-   mutate(quits_to_layoffs =
-            if_else(layoffs > 0, quits / layoffs, NA_real_),
-          Real_Wage =
-            if_else(cpi > 0, avg_hourly_earnings / cpi * 100,
-                    NA_real_))
-# --- END STEP 1b -------------------------------------------------------------
+   select(date, metric, value) |>
+   pivot_wider(names_from = metric, values_from = value) |>
+   drop_na()
+ 
+ names(ts_clean) 
+ # --- END STEP 1b -------------------------------------------------------------
 
 # TODO: Replace with real dropdown choices from your cleaned dataset (e.g., sort(unique(qcew_clean$industry_clean)))
 filter_choices <- c("TODO: Load your data in STEP 1")
