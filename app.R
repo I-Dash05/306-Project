@@ -85,107 +85,256 @@ state_lookup <- tibble(
 )
 
 # ==============================================================================
-# TODO (STEP 1): LOAD & CLEAN YOUR BLS DATASETS (AT THE TOP OF app.R)
+# STEP 1: LOAD & CLEAN YOUR BLS DATASETS (AT THE TOP OF app.R)
 # ==============================================================================
-# Put your data-loading, auditing, cleaning, and feature-engineering R code
-# right here in the TOP section of app.R (above `ui <-` and `server <-`).
-# No separate .Rmd or extra script is needed! Code up here runs ONCE when the
-# app starts, and every object you create is automatically available inside
-# `server()` below.
-#
-# Choose at least 2 BLS datasets from `data/` that match your Task 1 lens.
+# Focus area: Career Earnings & Pay Gaps + Geographic Divide.
+#   - OEWS national / MSA / state: entry (a_pct10), typical (a_median) and senior
+#     (a_pct90) pay, pay skew and the p90/p10 pay gap
+#   - QCEW county: industry concentration (retail, healthcare, info shares) and
+#     the Task 3 weighted vs. unweighted comparison
 # IMPORTANT: Never call install.packages() or live BLS APIs inside app.R!
 #
-# 1a. Uncomment and load the CSVs you plan to use from `data/`:
-# --- YOUR CODE HERE (STEP 1a: Load CSVs from data/) --------------------------
- qcew_raw <- read_csv(
-   "data/bls_qcew_county.csv",
-   col_types = cols(area_fips = col_character(), industry_code = col_character(), .default = col_guess()),
-   show_col_types = FALSE
- )
- ts_raw   <- read_csv("data/bls_timeseries.csv", show_col_types = FALSE)
- oews_nat <- read_csv(
-   "data/bls_oews_national.csv",
-   col_types = cols(area = col_character(), occ_code = col_character(), .default = col_guess()),
-   show_col_types = FALSE
- )
- oews_msa <- read_csv(
-   "data/bls_oews_msa.csv",
-   col_types = cols(area = col_character(), occ_code = col_character(), .default = col_guess()),
-   show_col_types = FALSE
- )
-
-
+# --- STEP 1a: Load CSVs from data/ -------------------------------------------
+qcew_raw <- read_csv(
+  "data/bls_qcew_county.csv",
+  col_types = cols(area_fips = col_character(), industry_code = col_character(), .default = col_guess()),
+  show_col_types = FALSE, progress = FALSE
+)
+oews_cols  <- cols(area = col_character(), occ_code = col_character(), .default = col_guess())
+oews_nat   <- read_csv("data/bls_oews_national.csv", col_types = oews_cols, show_col_types = FALSE, progress = FALSE)
+oews_msa   <- read_csv("data/bls_oews_msa.csv",      col_types = oews_cols, show_col_types = FALSE, progress = FALSE)
+oews_state <- read_csv("data/bls_oews_state.csv",    col_types = oews_cols, show_col_types = FALSE, progress = FALSE)
 # --- END STEP 1a -------------------------------------------------------------
 
-# 1b. TODO (Task 2): Write your data audit, cleaning, and feature-engineering code here!
-#   - Audit missing values (e.g., 2025-10-01 time-series gaps, OEWS hourly/top-coded NAs)
-#   - Filter non-county rows ending in 000/999 and territories (> "56") in QCEW
-#   - Filter to ONE o_group level in OEWS (e.g., "detailed" or "major") because OEWS
-#     stacks nested summary levels (total/major/minor/broad/detailed) in one table,
-#     so summing without filtering o_group double-counts the same workers up to 5x!
-#   - Guard against zero/non-positive values and apply employment floors where needed
-#   - Engineer derived features for your chosen focus area (e.g., Real_Wage,
-#     quits_to_layoffs, workers_per_estab, spread_ratio, pay_skew, Metro Pay Premium)
-# --- YOUR CODE HERE (STEP 1b: Clean, Audit & Engineer Features) --------------
- 
- #missing audits
- colSums(is.na(qcew_raw))
- colSums(is.na(ts_raw))
- colSums(is.na(oews_nat))
- colSums(is.na(oews_msa))
- ts_raw |> filter(is.na(value)) |> count(date)
- 
- qcew <- qcew_raw |>
-   filter(!str_ends(area_fips, "000"),        # state/US totals
-          !str_ends(area_fips, "999"),        # unknown county
-          str_sub(area_fips, 1, 2) <= "56") |>  # drop territories
-   mutate(workers_per_estab =
-            if_else(annual_avg_estabs > 0,
-                    annual_avg_emplvl / annual_avg_estabs,
-                    NA_real_))
- 
- oews_nat_clean <- oews_nat |>
-   filter(o_group == "detailed",
-          tot_emp >= 100,
-          h_pct10 > 0, h_median > 0, h_pct90 > 0) |>
-   mutate(spread_ratio = h_pct90 / h_pct10,
-          pay_skew     = h_mean / h_median)
- 
- oews_msa_clean <- oews_msa |>
-   filter(o_group == "detailed", tot_emp >= 30, h_median > 0) |>
-   inner_join(oews_nat_clean |>
-                select(occ_code, nat_median = h_median),
-              by = join_by(occ_code)) |>
-   mutate(metro_pay_premium = h_median / nat_median - 1)
- 
- unique(ts_raw$metric)       # the names you will pivot on
- 
- ts_clean <- ts_raw |>
-   select(date, metric, value) |>
-   pivot_wider(names_from = metric, values_from = value) |>
-   drop_na()
- 
- names(ts_clean) 
- # --- END STEP 1b -------------------------------------------------------------
+# --- STEP 1b: Clean, Audit & Engineer Features --------------------------------
+# BLS May 2024 OEWS top code: wages >= $239,200/yr ($115/hr) are published as blank.
+top_code_annual <- 239200
+pcts <- c("a_pct10", "a_pct25", "a_median", "a_pct75", "a_pct90")
 
-# TODO: Replace with real dropdown choices from your cleaned dataset (e.g., sort(unique(qcew_clean$industry_clean)))
-filter_choices <- c("TODO: Load your data in STEP 1")
+# QCEW: keep real counties only
+qcew <- qcew_raw |>
+  filter(!str_ends(area_fips, "000"),          # state / US totals
+         !str_ends(area_fips, "999"),          # "unknown county" statewide rows
+         str_sub(area_fips, 1, 2) <= "56") |>  # territories (PR, VI)
+  mutate(industry_clean    = str_replace_all(industry_label, "_", " "),
+         workers_per_estab = if_else(annual_avg_estabs > 0, annual_avg_emplvl / annual_avg_estabs, NA_real_))
+
+# OEWS national: ONE o_group level (detailed). Top-coded percentiles are filled at
+# the cap and flagged instead of dropped, so high earners stay in the data.
+oews_nat_clean <- oews_nat |>
+  filter(o_group == "detailed", tot_emp >= 100) |>
+  mutate(
+    hourly_only      = hourly %in% TRUE,                 # no annual wage published
+    top_coded        = !hourly_only & is.na(a_pct90),    # p90 capped -> spread is a lower bound
+    top_coded_median = !hourly_only & is.na(a_median),   # median capped (mostly physicians)
+    across(all_of(pcts), ~ if_else(!hourly_only & is.na(.x), top_code_annual, .x)),
+    spread_ratio = a_pct90 / a_pct10,
+    dollar_gap   = a_pct90 - a_pct10,
+    pay_skew     = a_mean / a_median
+  )
+
+# OEWS MSA: detailed occupations with a published median and >= 30 workers
+oews_msa_clean <- oews_msa |>
+  filter(o_group == "detailed", tot_emp >= 30, a_median > 0) |>
+  inner_join(oews_nat_clean |> select(occ_code, nat_median = a_median, top_coded_median),
+             by = join_by(occ_code)) |>
+  mutate(pay_skew          = a_mean / a_median,
+         metro_pay_premium = if_else(top_coded_median, NA_real_, a_median / nat_median - 1))
+
+# Occupations with their major group (first 2 digits of the SOC code)
+major_titles <- oews_nat |>
+  filter(o_group == "major") |>
+  transmute(major = str_sub(occ_code, 1, 2),
+            major_title = str_remove(occ_title, " Occupations$"))
+
+occ_groups <- oews_nat_clean |>
+  filter(!hourly_only) |>
+  mutate(major = str_sub(occ_code, 1, 2)) |>
+  left_join(major_titles, by = "major")
+
+group_skew <- occ_groups |>
+  group_by(major_title) |>
+  summarise(n_occ      = n(),
+            workers_m  = sum(tot_emp) / 1e6,
+            pay_skew   = weighted.mean(pay_skew, tot_emp),
+            spread     = weighted.mean(spread_ratio, tot_emp),
+            dollar_gap = weighted.mean(dollar_gap, tot_emp),
+            top_coded  = sum(top_coded),
+            .groups = "drop") |>
+  arrange(desc(pay_skew))
+
+# Metro level: one "All Occupations" row per metro + Census region
+msa_region <- oews_msa |>
+  filter(o_group == "total") |>
+  inner_join(state_lookup, by = c("prim_state" = "state_abbr")) |>   # drops Puerto Rico (no region)
+  select(area, area_title, prim_state, region, a_pct10, a_median, a_pct90) |>
+  mutate(spread = a_pct90 / a_pct10)
+
+msa_skew <- oews_msa_clean |>
+  filter(!is.na(a_mean), !is.na(tot_emp)) |>
+  group_by(area) |>
+  summarise(n_occ = n(), metro_skew = weighted.mean(pay_skew, tot_emp), .groups = "drop") |>
+  inner_join(msa_region, by = "area")
+
+# State level: industry employment shares from QCEW counties summed to states
+# (industry rows = private ownership; Total = all ownerships incl. government)
+state_industry <- qcew |>
+  mutate(state_fips = str_sub(area_fips, 1, 2)) |>
+  group_by(state_fips, industry_label) |>
+  summarise(emp = sum(annual_avg_emplvl), n_cty = n(), .groups = "drop") |>
+  pivot_wider(names_from = industry_label, values_from = c(emp, n_cty)) |>
+  transmute(state_fips,
+            share_retail    = emp_Retail_Trade / emp_Total_All_Industries,
+            share_health    = emp_Healthcare_Social_Assistance / emp_Total_All_Industries,
+            share_info      = emp_Information_Tech_Media / emp_Total_All_Industries,
+            health_coverage = n_cty_Healthcare_Social_Assistance / n_cty_Total_All_Industries)
+
+state_df <- oews_state |>
+  filter(o_group == "total", area_type == 2) |>                        # 50 states + DC
+  inner_join(state_lookup, by = c("prim_state" = "state_abbr")) |>
+  inner_join(state_industry, by = "state_fips") |>
+  mutate(spread     = a_pct90 / a_pct10,
+         log_spread = log(spread),
+         dollar_gap = a_pct90 - a_pct10) |>
+  select(state_abbr = prim_state, area_title, region, a_pct10, a_median, a_pct90,
+         spread, log_spread, dollar_gap, starts_with("share_"), health_coverage)
+
+# Task 3 verification: BLS published 2024 U.S. total covered (US000) annual averages
+# Source: bls.gov/cew/publications/employment-and-wages-annual-averages/2024/chart-data.htm
+bls_us000_emp   <- 154990441
+bls_us000_wages <- 11714940541109
+bls_us000_pay   <- bls_us000_wages / bls_us000_emp
+qcew_tot_all    <- qcew_raw |> filter(industry_code == "10", str_sub(area_fips, 1, 2) <= "56", !str_ends(area_fips, "000"))
+us_check <- list(
+  our_pay_all    = sum(qcew_tot_all$total_annual_wages) / sum(qcew_tot_all$annual_avg_emplvl),  # counties + 999 rows
+  our_emp_all    = sum(qcew_tot_all$annual_avg_emplvl),
+  our_pay_county = with(filter(qcew, industry_code == "10"), sum(total_annual_wages) / sum(annual_avg_emplvl))
+)
+
+# Audit summary (raw vs. dropped vs. clean)
+oews_det <- oews_nat |> filter(o_group == "detailed")
+msa_det  <- oews_msa |> filter(o_group == "detailed")
+qcew_dropped <- qcew_raw |> anti_join(qcew, by = c("area_fips", "industry_code"))
+audit_summary <- tibble(
+  `Audit Check` = c(
+    "QCEW missing values",
+    "QCEW non-county rows removed",
+    "QCEW suppression (private industry rows)",
+    "OEWS o_group filter (avoid double-counting)",
+    "OEWS top-coded wages (>= $239,200)",
+    "OEWS hourly-only occupations",
+    "OEWS MSA small / suppressed cells",
+    "Geography with no Census region"
+  ),
+  Result = c(
+    sprintf("%s NAs across %s raw rows", comma(sum(is.na(qcew_raw))), comma(nrow(qcew_raw))),
+    sprintf("%d '999' unknown-county + %d territory rows dropped -> %s rows, %s counties",
+            sum(str_ends(qcew_dropped$area_fips, "999") & str_sub(qcew_dropped$area_fips, 1, 2) <= "56"),
+            sum(str_sub(qcew_dropped$area_fips, 1, 2) > "56"),
+            comma(nrow(qcew)), comma(n_distinct(qcew$area_fips))),
+    paste(qcew |> filter(industry_code != "10") |> count(industry_clean) |>
+            mutate(t = sprintf("%s: %s of %s counties", industry_clean, comma(n), comma(n_distinct(qcew$area_fips)))) |>
+            pull(t), collapse = "; "),
+    sprintf("National %s -> %s detailed; MSA %s -> %s detailed",
+            comma(nrow(oews_nat)), comma(nrow(oews_det)), comma(nrow(oews_msa)), comma(nrow(msa_det))),
+    sprintf("%d occupations with capped p90, %d with capped median: filled at cap & flagged, NOT dropped",
+            sum(oews_nat_clean$top_coded), sum(oews_nat_clean$top_coded_median)),
+    sprintf("%d occupations (e.g., actors) excluded from annual-wage measures", sum(oews_nat_clean$hourly_only)),
+    sprintf("%s detailed rows dropped (median missing or < 30 workers) -> %s rows, %d occupations",
+            comma(nrow(msa_det) - nrow(oews_msa_clean)), comma(nrow(oews_msa_clean)), n_distinct(oews_msa_clean$occ_code)),
+    sprintf("Puerto Rico metros + Guam / PR / VI dropped -> %d metros, %d states (incl. DC)",
+            nrow(msa_region), nrow(state_df))
+  )
+)
+
+features_summary <- tibble(
+  Feature = c("pay_skew", "spread_ratio / spread", "dollar_gap", "metro_skew", "metro_pay_premium",
+              "share_retail / share_health / share_info", "log_spread", "top_coded flags", "region"),
+  Meaning = c(
+    "Mean / median pay. > 1 means top earners pull the average above the typical worker",
+    "p90 / p10 pay: how many times more a senior earner makes than an entry-level earner",
+    "p90 - p10 pay in dollars",
+    "Employment-weighted average of within-occupation pay_skew for each metro",
+    "Metro median / national median for the same occupation - 1 (controls for job mix)",
+    "Industry share of total state employment (QCEW counties summed to states)",
+    "log(p90 / p10): regression outcome, so coefficients read as % changes in the gap",
+    "Marks occupations whose p90 or median hit the BLS $239,200 cap",
+    "Census region via state FIPS / postal code (state_lookup)"
+  )
+)
+# --- END STEP 1b -------------------------------------------------------------
+
+filter_choices <- c("Total All Industries", sort(setdiff(unique(qcew$industry_clean), "Total All Industries")))
 
 # ==============================================================================
-# TODO (STEP 2): RUN YOUR STATISTICAL HYPOTHESIS TEST (Task 5A)
+# STEP 2: RUN YOUR STATISTICAL HYPOTHESIS TESTS (Task 5A)
 # ==============================================================================
-# Run your Module 18 statistical hypothesis test here (t.test, aov, chisq.test,
-# or cor.test). Note: Linear regression model building (lm()) goes LAST in
-# STEP 7 at the bottom of server(), after your EDA charts!
-#
-# Pattern:
-#   my_test <- aov(your_outcome ~ your_group, data = your_clean_df)  # or t.test / chisq.test / cor.test
-#   my_test_summary <- broom::tidy(my_test)
-# --- YOUR CODE HERE (STEP 2: Statistical Hypothesis Test) --------------------
+fmt_p    <- function(p) ifelse(p < 0.001, "p < 0.001", sprintf("p = %.3f", p))
+usd      <- scales::label_dollar(accuracy = 1)
+aov_stat <- function(m) { t <- broom::tidy(m); sprintf("F(%d, %d) = %.2f, %s", t$df[1], t$df[2], t$statistic[1], fmt_p(t$p.value[1])) }
+grp_means <- function(df, y) df |> group_by(region) |> summarise(m = mean(.data[[y]]), .groups = "drop") |> arrange(m)
 
+# H1: Is pay right-skewed by top earners? (H0: mean = median, i.e. log(skew) = 0)
+skew_t         <- t.test(log(occ_groups$pay_skew), mu = 0, alternative = "greater")
+skew_wx        <- wilcox.test(occ_groups$pay_skew, mu = 1, alternative = "greater")   # robustness
+skew_group_aov <- aov(pay_skew ~ major_title, data = occ_groups)
 
+# H2: Do regions matter for entry / typical / senior pay and for skew? (metros)
+alpha_bonf      <- 0.05 / 3
+p10_aov         <- aov(a_pct10  ~ region, data = msa_region)
+median_aov      <- aov(a_median ~ region, data = msa_region)
+p90_aov         <- aov(a_pct90  ~ region, data = msa_region)
+skew_region_aov <- aov(metro_skew ~ region, data = msa_skew)
+
+# H3: Does the pay gap (p90/p10) differ by region? (states)
+gap_region_aov   <- aov(log_spread ~ region, data = state_df)
+gap_region_tukey <- TukeyHSD(gap_region_aov)
+
+# H4: Is industry concentration related to the pay gap? (states)
+retail_gap_cor <- cor.test(state_df$log_spread, state_df$share_retail)
+
+sm <- grp_means(state_df, "spread"); mm <- grp_means(msa_skew, "metro_skew")
+hypothesis_results <- tibble(
+  Test = c("1. One-sample t-test: log(pay skew) vs. 0",
+           "1b. ANOVA: pay skew ~ occupation group",
+           "2a. ANOVA: entry pay (p10) ~ region",
+           "2b. ANOVA: typical pay (median) ~ region",
+           "2c. ANOVA: senior pay (p90) ~ region",
+           "2d. ANOVA: metro pay skew ~ region",
+           "3. ANOVA: log pay gap (p90/p10) ~ region",
+           "4. Correlation: log pay gap vs. retail share"),
+  `H0 vs. H1` = c("H0: mean pay = median pay in a typical occupation | H1: mean > median (top earners pull it up)",
+                  "H0: all occupation groups have the same skew | H1: at least one differs",
+                  "H0: same mean p10 in every region | H1: at least one region differs",
+                  "H0: same mean median pay in every region | H1: at least one region differs",
+                  "H0: same mean p90 in every region | H1: at least one region differs",
+                  "H0: same mean within-job skew in every region | H1: at least one region differs",
+                  "H0: same mean pay gap in every region | H1: at least one region differs",
+                  "H0: no linear relationship (r = 0) | H1: r != 0"),
+  `Statistic & p-value` = c(
+    sprintf("t(%d) = %.1f, %s", round(skew_t$parameter), skew_t$statistic, fmt_p(skew_t$p.value)),
+    aov_stat(skew_group_aov), aov_stat(p10_aov), aov_stat(median_aov), aov_stat(p90_aov),
+    aov_stat(skew_region_aov), aov_stat(gap_region_aov),
+    sprintf("r = %.2f, t(%d) = %.2f, %s", retail_gap_cor$estimate, round(retail_gap_cor$parameter), retail_gap_cor$statistic, fmt_p(retail_gap_cor$p.value))),
+  `Plain-English Conclusion` = c(
+    sprintf("Reject H0. %.1f%% of occupations are right-skewed; mean pay is ~%.0f%% above the median on average (Wilcoxon agrees).",
+            100 * mean(occ_groups$pay_skew > 1), 100 * (exp(skew_t$estimate) - 1)),
+    sprintf("Reject H0. Most skewed: %s; least skewed: %s.", group_skew$major_title[1], group_skew$major_title[nrow(group_skew)]),
+    sprintf("Reject H0 (Bonferroni alpha = %.4f). Region matters most at the bottom of the pay scale.", alpha_bonf),
+    "Reject H0 (Bonferroni). Typical pay also differs by region, less strongly than entry pay.",
+    "Reject H0 (Bonferroni). Senior pay differs least by region of the three.",
+    sprintf("Reject H0. Skew is lowest in the %s (%.3f) and highest in the %s (%.3f): small in size but clear.",
+            mm$region[1], mm$m[1], mm$region[nrow(mm)], mm$m[nrow(mm)]),
+    sprintf("Reject H0. %s has the widest gap (%.2fx), %s the narrowest (%.2fx); only South vs. Midwest is significant in Tukey (p adj = %.4f).",
+            sm$region[nrow(sm)], sm$m[nrow(sm)], sm$region[1], sm$m[1], gap_region_tukey$region["South-Midwest", "p adj"]),
+    "Reject H0. States with more retail employment have narrower pay gaps (tested with controls in the lm() below)."
+  )
+)
+
+us_spread <- with(filter(oews_nat, o_group == "total"), a_pct90 / a_pct10)
 # --- END STEP 2 --------------------------------------------------------------
+
+
 
 
 # ==============================================================================
@@ -194,7 +343,7 @@ filter_choices <- c("TODO: Load your data in STEP 1")
 ui <- dashboardPage(
   skin = "blue",
 
-  dashboardHeader(title = "BLS Final Project", titleWidth = 260),
+  dashboardHeader(title = "Pay Gaps & Geography", titleWidth = 260),
 
   dashboardSidebar(
     width = 260,
@@ -213,7 +362,7 @@ ui <- dashboardPage(
       div(
         class = "sidebar-filter-card",
         div(class = "sidebar-card-title", icon("sliders-h"), " Chart Filters"),
-        selectInput("selected_industry", "Category / Sector Filter", choices = filter_choices),
+        selectInput("selected_industry", "QCEW Industry (Task 3)", choices = filter_choices, selected = "Total All Industries"),
         sliderInput("min_emp", "Minimum County Employment", min = 0, max = 5000, value = 50, step = 50)
       )
     ),
@@ -460,20 +609,21 @@ ui <- dashboardPage(
     tabItems(
       # =======================================================================
       # TAB 1: OVERVIEW & DATA AUDIT (Task 1 & Task 2)
-      # TODO (STEP 3): Replace the title, lens, and research questions below
+      # STEP 3 (done): title, lens, and research questions
       # =======================================================================
       tabItem(
         tabName = "overview",
         fluidRow(
           box(
             width = 12, status = "primary",
-            h3("TODO: Your Project Title Here (BLS Labor Market Data Story)", style = "margin-top: 0; font-weight: 600;"),
-            p("TODO: Briefly state your Task 1 Focus Area (e.g., Wages/Inflation/Turnover, Industry Spotlight, Geographic Divide, or Career Earnings) and which 2+ BLS datasets you are analyzing.",
+            h3("Who Gets the Top Pay? Pay Skew, Pay Gaps & Geography in the U.S. Labor Market", style = "margin-top: 0; font-weight: 600;"),
+            p("Focus area: Career Earnings & Pay Gaps with a Geographic Divide lens. We contrast entry-level (10th percentile), typical (median) and senior (90th percentile) annual pay across 831 occupations, 387 metro areas and 51 states, then ask whether a state's industry mix explains its pay gap. Datasets: BLS OEWS May 2024 (national, metro and state files) and BLS QCEW 2024 county annual averages.",
               style = "color: #4a5568;"),
             tags$ol(
-              tags$li("TODO: Research Question 1..."),
-              tags$li("TODO: Research Question 2..."),
-              tags$li("TODO: Research Question 3...")
+              tags$li("Is pay skewed by top earners, i.e., does the average worker in an occupation earn more than the typical (median) worker, and where is the skew concentrated?"),
+              tags$li("Does region matter for the earnings distribution: entry-level, typical and senior pay, and within-job skew?"),
+              tags$li("Does the pay gap between senior and entry-level earners (p90 / p10) differ by region?"),
+              tags$li("Does industry concentration (retail, healthcare, information/tech shares of employment) predict a state's pay gap once region is accounted for?")
             )
           )
         ),
@@ -490,13 +640,13 @@ ui <- dashboardPage(
           box(
             title = "Data Cleaning & Audit Summary (Task 2)",
             status = "warning", solidHeader = TRUE, width = 6,
-            p("TODO: Summarize how you handled missing values (e.g., 2025-10-01 NAs or OEWS suppression), non-county 000/999 rows, territories, and o_group filtering."),
+            p("QCEW had no missing values; we removed state totals, 999 'unknown county' rows and territories, and note that BLS suppresses private industry rows in small counties. In OEWS we kept only detailed occupations so nested summary levels are not double-counted, switched to annual wages so annual-only jobs (e.g., teachers) stay in, and filled wages above the BLS $239,200 top code at the cap with a flag instead of dropping high earners."),
             tableOutput("audit_table")
           ),
           box(
             title = "Engineered Features Summary (Task 2)",
             status = "success", solidHeader = TRUE, width = 6,
-            p("TODO: List the derived features you created (e.g., Real_Wage, workers_per_estab, spread_ratio, Metro Pay Premium)."),
+            p("Pay distribution measures (skew, spread, dollar gap), a job-mix-adjusted metro pay premium, and state industry shares built by summing QCEW counties to states."),
             tableOutput("features_table")
           )
         )
@@ -527,7 +677,8 @@ ui <- dashboardPage(
           box(
             title = "Task 3 Summary Table (Typical County vs. Typical Worker)",
             status = "info", solidHeader = TRUE, width = 5,
-            tableOutput("task3_table")
+            tableOutput("task3_table"),
+            uiOutput("us000_check")
           )
         ),
 
@@ -576,7 +727,7 @@ ui <- dashboardPage(
 
       # =======================================================================
       # TAB 3: HYPOTHESIS TEST, LINEAR MODEL (lm) & LIVE PREDICTOR (Task 5)
-      # TODO (STEP 5): Update labels & prediction inputs to match your lm()
+      # STEP 5 (done): labels & prediction inputs match gap_lm
       # =======================================================================
       tabItem(
         tabName = "model",
@@ -585,8 +736,9 @@ ui <- dashboardPage(
           box(
             title = "Task 5A: Statistical Hypothesis Test (t.test, aov, chisq.test, or cor.test)",
             status = "warning", solidHeader = TRUE, width = 12,
-            p("TODO: State your H0 and H1 in plain English, show your test result, and explain what it means in everyday terms."),
-            tableOutput("hypothesis_test_table")
+            p("We test four claims in the order of our story: (1) pay is right-skewed by top earners, (2) region matters for entry, typical and senior pay, (3) the p90/p10 pay gap differs by region, and (4) industry concentration is related to the gap. Each row states H0 and H1, the result, and what it means. The three pay-level ANOVAs use a Bonferroni-adjusted alpha of 0.05 / 3."),
+            tableOutput("hypothesis_test_table"),
+            uiOutput("hypothesis_insight")
           )
         ),
 
@@ -595,7 +747,8 @@ ui <- dashboardPage(
           box(
             width = 12, status = "primary",
             h3("Task 5B: Linear Regression Model (lm) & Live Predictor", style = "margin-top: 0; font-weight: 600;"),
-            p("TODO: Explain why lm() is appropriate for your chosen variables and write your fitted equation here.", style = "color: #4a5568;")
+            p("lm() fits because the outcome, a state's log pay gap log(p90 / p10), is continuous, and the predictors are one categorical variable (Census region, dummy-coded with the Midwest as baseline) and three continuous industry shares. Logging the ratio reduces right skew and makes coefficients read as percentage changes in the gap. n = 51 (50 states + DC).", style = "color: #4a5568;"),
+            uiOutput("lm_equation")
           )
         ),
 
@@ -611,10 +764,10 @@ ui <- dashboardPage(
           box(
             title = "Enter Values for Live Prediction (predict())",
             status = "primary", solidHeader = TRUE, width = 4,
-            # TODO: Replace these controls with the exact predictors in your lm()
-            selectInput("pred_industry", "Category / Sector", choices = filter_choices),
-            numericInput("pred_estabs", "Number of Establishments", value = 200, min = 1, max = 50000),
-            sliderInput("pred_wpe", "Workers per Establishment", min = 2, max = 250, value = 25)
+            selectInput("pred_region", "Census Region", choices = c("Midwest", "Northeast", "South", "West"), selected = "South"),
+            sliderInput("pred_retail", "Retail share of employment (%)", min = 2, max = 15, value = round(100 * median(state_df$share_retail), 1), step = 0.1),
+            sliderInput("pred_health", "Healthcare share of employment (%)", min = 8, max = 19, value = round(100 * median(state_df$share_health), 1), step = 0.1),
+            sliderInput("pred_info", "Information/tech share of employment (%)", min = 0.5, max = 4.5, value = round(100 * median(state_df$share_info), 1), step = 0.1)
           ),
           box(
             title = "Live Prediction & Benchmark Comparison",
@@ -638,13 +791,13 @@ ui <- dashboardPage(
             title = "Linear Trend Plot (geom_smooth(method = 'lm'))",
             status = "primary", solidHeader = TRUE, width = 6,
             plotOutput("lm_trend_plot", height = 330),
-            p(tags$b("Insight: "), "TODO: Interpret the direction and strength of your linear relationship.", style = "margin-top: 8px; color: #4a5568;")
+            uiOutput("lm_trend_text")
           ),
           box(
             title = "Residual Diagnostic Plot (Residuals vs. Fitted)",
             status = "primary", solidHeader = TRUE, width = 6,
             plotOutput("lm_resid_plot", height = 330),
-            p(tags$b("Diagnostics & Limitations: "), "TODO: Comment on linearity, spread, outliers, and omitted variables.", style = "margin-top: 8px; color: #4a5568;")
+            uiOutput("lm_diag_text")
           )
         )
       )
@@ -653,66 +806,73 @@ ui <- dashboardPage(
 )
 
 # ==============================================================================
-# TODO (STEP 6): FILL IN YOUR SERVER LOGIC (REACTIVES, CHARTS, TABLES, PREDICT)
+# STEP 6: SERVER LOGIC (REACTIVES, TABLES, PREDICT)
 # ==============================================================================
 server <- function(input, output, session) {
 
   # --- TAB 1 OUTPUTS (Overview & Data Audit) ---------------------------------
   output$kpi_overview_1 <- renderValueBox({
-    # TODO: Replace with a real dataset count (e.g., comma(nrow(qcew_clean)))
-    valueBox("TODO", "Dataset 1 Clean Rows", color = "light-blue", width = NULL)
+    valueBox(comma(nrow(oews_msa_clean)), "OEWS Metro x Occupation Rows (clean)", color = "light-blue", width = NULL)
   })
   output$kpi_overview_2 <- renderValueBox({
-    # TODO: Replace with a second dataset count (e.g., comma(nrow(ts_wide)))
-    valueBox("TODO", "Dataset 2 Clean Rows", color = "teal", width = NULL)
+    valueBox(comma(nrow(qcew)), "QCEW County x Industry Rows (clean)", color = "teal", width = NULL)
   })
   output$kpi_overview_3 <- renderValueBox({
-    # TODO: Replace with a third high-level KPI (e.g., number of industries, metros, or years)
-    valueBox("TODO", "Groups / Time Span", color = "purple", width = NULL)
+    valueBox(sprintf("%s / %s / %s", comma(n_distinct(occ_groups$occ_code)), comma(nrow(msa_skew)), nrow(state_df)),
+             "Occupations / Metros / States (incl. DC)", color = "purple", width = NULL)
   })
 
-  output$audit_table <- renderTable({
-    # TODO (Task 2): Build a summary tibble of your real audit counts (raw vs. dropped vs. clean)
-    tibble(
-      `Audit Check` = c("TODO: Missing values / 2025-10-01 NAs", "TODO: Non-county / territory / o_group filter"),
-      Result        = c("Add your counts here", "Add your counts here")
-    )
-  }, striped = TRUE, width = "100%")
-
-  output$features_table <- renderTable({
-    # TODO (Task 2): List the derived features you engineered and what each measures
-    tibble(
-      Feature = c("TODO: Feature 1", "TODO: Feature 2"),
-      Meaning = c("Explain what Feature 1 measures", "Explain what Feature 2 measures")
-    )
-  }, striped = TRUE, width = "100%")
+  output$audit_table    <- renderTable(audit_summary,    striped = TRUE, width = "100%")
+  output$features_table <- renderTable(features_summary, striped = TRUE, width = "100%")
 
   # --- TAB 2 OUTPUTS (Interactive Explorer, Task 3 & 6+ Charts) --------------
-  # TODO: Create a reactive() that filters your cleaned dataset using input$selected_industry / input$min_emp
-  # filtered_data <- reactive({ ... })
+  filtered_data <- reactive({
+    req(input$selected_industry)
+    qcew |> filter(industry_clean == input$selected_industry, annual_avg_emplvl >= input$min_emp)
+  })
 
   output$kpi_total_emp <- renderValueBox({
-    # TODO: Compute a dynamic summary KPI from your reactive filtered dataset
-    valueBox("TODO", "Active Selection KPI 1", color = "light-blue", width = NULL)
+    d <- filtered_data()
+    valueBox(comma(sum(d$annual_avg_emplvl)), sprintf("Workers in %s counties (%s)", comma(nrow(d)), input$selected_industry),
+             color = "light-blue", width = NULL)
   })
   output$kpi_weighted_avg <- renderValueBox({
-    # TODO (Task 3): Compute your weighted average here (e.g., employment-weighted wage or workplace size)
-    valueBox("TODO", "Weighted Average (Task 3)", color = "teal", width = NULL)
+    d <- filtered_data()
+    v <- if (nrow(d) > 0) usd(sum(d$total_annual_wages) / sum(d$annual_avg_emplvl)) else "-"
+    valueBox(v, "Typical Worker: Employment-Weighted Avg Pay", color = "teal", width = NULL)
   })
   output$kpi_unweighted_med <- renderValueBox({
-    # TODO (Task 3): Compute your unweighted geographic median here
-    valueBox("TODO", "Unweighted Median (Task 3)", color = "purple", width = NULL)
+    d <- filtered_data()
+    v <- if (nrow(d) > 0) usd(median(d$avg_annual_pay)) else "-"
+    valueBox(v, "Typical County: Unweighted Median Pay", color = "purple", width = NULL)
   })
 
   output$task3_table <- renderTable({
-    # TODO (Task 3): Group by industry/category and compute unweighted median, weighted average, and % gap
-    tibble(
-      Group = "TODO: Group by industry or category",
-      `Unweighted Median` = "TODO",
-      `Weighted Average`  = "TODO",
-      `Gap (%)`           = "TODO"
-    )
+    qcew |>
+      filter(annual_avg_emplvl >= input$min_emp) |>
+      group_by(Industry = industry_clean) |>
+      summarise(Counties = n(),
+                unw = median(avg_annual_pay),
+                wtd = sum(total_annual_wages) / sum(annual_avg_emplvl),
+                .groups = "drop") |>
+      mutate(gap = wtd / unw - 1) |>
+      arrange(desc(gap)) |>
+      transmute(Industry,
+                Counties = comma(Counties),
+                `Unweighted Median (county)` = usd(unw),
+                `Weighted Average (worker)`  = usd(wtd),
+                `Gap (%)` = percent(gap, accuracy = 0.1))
   }, striped = TRUE, width = "100%")
+
+  output$us000_check <- renderUI({
+    p(tags$b("BLS US000 verification: "),
+      sprintf("Counties + '999' statewide rows give %s workers and %s average pay vs. BLS published %s and %s (difference %s). County-only rows (used above) give %s because the %s workers not assigned to a county are excluded.",
+              comma(us_check$our_emp_all), usd(us_check$our_pay_all),
+              comma(bls_us000_emp), usd(bls_us000_pay),
+              percent(us_check$our_pay_all / bls_us000_pay - 1, accuracy = 0.01),
+              usd(us_check$our_pay_county), comma(us_check$our_emp_all - sum(qcew$annual_avg_emplvl[qcew$industry_code == "10"]))),
+      style = "margin-top: 8px; color: #4a5568; font-size: 12.5px;")
+  })
 
   # TODO: Replace each placeholder_plot(...) below with your real ggplot2 charts!
   output$chart_1 <- renderPlot({ placeholder_plot("TODO: Add Chart 1 (e.g., Violin + Boxplot + Weighted Mean)") }, res = 96)
@@ -722,53 +882,203 @@ server <- function(input, output, session) {
   output$chart_5 <- renderPlot({ placeholder_plot("TODO: Add Chart 5 (e.g., Scatter / Bubble Plot or State Density)") }, res = 96)
   output$chart_6 <- renderPlot({ placeholder_plot("TODO: Add Chart 6 (e.g., Choropleth Map, Treemap, or Beeswarm Plot)") }, res = 96)
 
-  # --- TAB 3A OUTPUT: STATISTICAL HYPOTHESIS TEST (Task 5A) ------------------
-  output$hypothesis_test_table <- renderTable({
-    # TODO: Replace with your real t.test(), aov(), chisq.test(), or cor.test() results
+  # --- TAB 3A OUTPUT: STATISTICAL HYPOTHESIS TESTS (Task 5A) ------------------
+  output$hypothesis_test_table <- renderTable(hypothesis_results, striped = TRUE, width = "100%")
+
+  # ============================================================================
+  # STEP 7 (LAST, AFTER EDA): MODEL BUILDING (lm()), DIAGNOSTICS & PREDICT
+  # ============================================================================
+  # Does industry concentration (and region) predict a state's pay gap?
+  gap_lm        <- lm(log_spread ~ region + share_retail + share_health + share_info, data = state_df)
+  gap_lm_glance <- broom::glance(gap_lm)
+  gap_lm_tidy   <- broom::tidy(gap_lm, conf.int = TRUE)
+  gap_lm_aug    <- broom::augment(gap_lm, data = state_df)
+  gap_lm_no_dc  <- update(gap_lm, data = filter(state_df, state_abbr != "DC"))   # robustness: DC is influential
+  resid_shapiro <- shapiro.test(residuals(gap_lm))
+  share_labels  <- c(share_retail = "retail", share_health = "healthcare", share_info = "information/tech")
+  # --- END STEP 7 -------------------------------------------------------------
+
+  output$hypothesis_insight <- renderUI({
+    top3 <- head(group_skew$major_title, 3); bot3 <- rev(tail(group_skew$major_title, 3))
+    reg_pay <- msa_region |> group_by(region) |> summarise(p10 = mean(a_pct10), p90 = mean(a_pct90), .groups = "drop")
+    hi10 <- slice_max(reg_pay, p10, n = 1); lo10 <- slice_min(reg_pay, p10, n = 1)
+    hi90 <- slice_max(reg_pay, p90, n = 1); lo90 <- slice_min(reg_pay, p90, n = 1)
+    st_reg <- state_df |> group_by(region) |> summarise(p10 = mean(a_pct10), p90 = mean(a_pct90), .groups = "drop")
+    south_pct  <- exp(gap_lm_tidy$estimate[gap_lm_tidy$term == "regionSouth"]) - 1
+    retail_pct <- 1 - exp(0.01 * gap_lm_tidy$estimate[gap_lm_tidy$term == "share_retail"])
+    div(style = "margin-top: 10px; color: #334155;",
+      h4("What the tests tell us", style = "font-weight: 600; margin-top: 4px;"),
+      tags$ul(
+        tags$li(tags$b("Top earners skew pay almost everywhere. "),
+                sprintf("In %.1f%% of occupations the average worker out-earns the typical (median) worker, by about %.0f%% on average. The skew is strongest in %s (fields with a few very high earners at the top) and weakest in %s, where pay is more standardized.",
+                        100 * mean(occ_groups$pay_skew > 1), 100 * (exp(skew_t$estimate) - 1),
+                        paste(top3, collapse = "; "), paste(bot3, collapse = "; "))),
+        tags$li(tags$b("Where you live matters most at the bottom of the pay scale. "),
+                sprintf("Entry-level (p10) pay is %s higher in the %s than in the %s, but senior (p90) pay differs by only %s between the %s and the %s. The F-statistics fall from %.0f (p10) to %.0f (median) to %.0f (p90).",
+                        percent(hi10$p10 / lo10$p10 - 1, accuracy = 1), hi10$region, lo10$region,
+                        percent(hi90$p90 / lo90$p90 - 1, accuracy = 1), hi90$region, lo90$region,
+                        broom::tidy(p10_aov)$statistic[1], broom::tidy(median_aov)$statistic[1], broom::tidy(p90_aov)$statistic[1])),
+        tags$li(tags$b("The South has the widest pay gap. "),
+                sprintf("A senior earner in a typical Southern state makes %.2f times an entry-level earner, vs. %.2f times in the Midwest. The South pulls apart at both ends: its average state entry pay (%s) is the lowest of any region, while its senior pay (%s) is above the Midwest's (%s). It is also the region with the highest within-job skew.",
+                        sm$m[sm$region == "South"], sm$m[sm$region == "Midwest"], usd(st_reg$p10[st_reg$region == "South"]), usd(st_reg$p90[st_reg$region == "South"]), usd(st_reg$p90[st_reg$region == "Midwest"]))),
+        tags$li(tags$b("Industry mix explains part of the gap, but not the South's. "),
+                sprintf("States with more retail employment have narrower gaps (r = %.2f): each extra point of retail share narrows the gap by about %s. Even holding industry mix fixed, Southern states' gaps are %s wider than the Midwest's, so the South's gap is not just a story about which industries are there.",
+                        retail_gap_cor$estimate, percent(retail_pct, accuracy = 0.1), percent(south_pct, accuracy = 0.1)))
+      ),
+      p(tags$i("All results are cross-sectional (2024) and observational: they show associations between places and pay, not causes."),
+        style = "font-size: 12px; color: #64748b; margin-bottom: 0;")
+    )
+  })
+
+  output$kpi_r2 <- renderValueBox({
+    valueBox(sprintf("%.3f", gap_lm_glance$adj.r.squared), "Adjusted R² (from broom::glance)", color = "light-blue", width = NULL)
+  })
+  output$kpi_n <- renderValueBox({
+    valueBox(gap_lm_glance$nobs, "Model Sample Size (N states incl. DC)", color = "teal", width = NULL)
+  })
+  output$kpi_fstat <- renderValueBox({
+    valueBox(sprintf("F = %.1f, %s", gap_lm_glance$statistic, fmt_p(gap_lm_glance$p.value)), "F-Statistic & p-value", color = "green", width = NULL)
+  })
+
+  output$lm_equation <- renderUI({
+    b <- setNames(gap_lm_tidy$estimate, gap_lm_tidy$term)
+    p(tags$b("Fitted equation: "),
+      sprintf("log(p90/p10) = %.3f %+.3f*Northeast %+.3f*South %+.3f*West %+.2f*share_retail %+.2f*share_health %+.2f*share_info  (Midwest = baseline; shares as proportions)",
+              b["(Intercept)"], b["regionNortheast"], b["regionSouth"], b["regionWest"],
+              b["share_retail"], b["share_health"], b["share_info"]),
+      style = "color: #1e293b; font-family: monospace; font-size: 12.5px;")
+  })
+
+  output$lm_coef_table <- renderTable({
+    gap_lm_tidy |>
+      mutate(pct = case_when(str_starts(term, "region") ~ exp(estimate) - 1,
+                             str_starts(term, "share_") ~ exp(0.01 * estimate) - 1),
+             meaning = case_when(
+               term == "(Intercept)" ~ "Baseline log gap for a Midwest state with 0% in all three industries (not meaningful on its own)",
+               str_starts(term, "region") ~ sprintf("%s states' pay gap is %s %s than the Midwest's, holding industry mix fixed",
+                                                    str_remove(term, "region"), percent(abs(pct), accuracy = 0.1),
+                                                    if_else(pct > 0, "wider", "narrower")),
+               TRUE ~ sprintf("+1 percentage point of %s employment -> pay gap %s by %s",
+                              share_labels[term], if_else(pct > 0, "widens", "narrows"), percent(abs(pct), accuracy = 0.1))
+             )) |>
+      transmute(Term = term,
+                Estimate = sprintf("%.4f", estimate),
+                `95% CI` = sprintf("[%.3f, %.3f]", conf.low, conf.high),
+                `p-value` = fmt_p(p.value),
+                Significant = if_else(p.value < 0.05, "Yes", "No"),
+                `Plain-English Meaning` = meaning)
+  }, striped = TRUE, width = "100%")
+
+  pred_newdata <- reactive({
+    tibble(region       = input$pred_region,
+           share_retail = input$pred_retail / 100,
+           share_health = input$pred_health / 100,
+           share_info   = input$pred_info / 100)
+  })
+  pred_result <- reactive({
+    as_tibble(exp(predict(gap_lm, newdata = pred_newdata(), interval = "confidence")))   # back to the p90/p10 scale
+  })
+
+  output$pred_table <- renderTable({
+    pr <- pred_result()
+    region_avg <- mean(state_df$spread[state_df$region == input$pred_region])
     tibble(
-      Test = "TODO: Your Module 18 Test",
-      `H0 vs. H1` = "TODO: State H0 and H1 in plain English",
-      `Statistic & p-value` = "TODO",
-      `Plain-English Conclusion` = "TODO: Explain what the p-value means in everyday terms"
+      Metric = c("Predicted pay gap (p90 / p10)", "95% Confidence Interval",
+                 sprintf("Benchmark: actual average of %s states", input$pred_region),
+                 "Benchmark: all U.S. workers (OEWS national)"),
+      Value  = c(sprintf("%.2fx: a 90th-percentile earner makes %.2f times a 10th-percentile earner", pr$fit, pr$fit),
+                 sprintf("%.2fx to %.2fx", pr$lwr, pr$upr),
+                 sprintf("%.2fx (prediction is %s %s it)", region_avg, percent(abs(pr$fit / region_avg - 1), accuracy = 0.1), if_else(pr$fit >= region_avg, "above", "below")),
+                 sprintf("%.2fx (national pooling adds between-state differences, so it exceeds most states)", us_spread))
     )
   }, striped = TRUE, width = "100%")
 
-  # ============================================================================
-  # TODO (STEP 7 - LAST, AFTER EDA): MODEL BUILDING (lm()), DIAGNOSTICS & PREDICT
-  # ============================================================================
-  # Fit your linear regression model (lm()) right here OUTSIDE any reactive(),
-  # so it runs once per session (after your EDA and hypothesis test) rather than
-  # refitting on every slider change. Only put predict() inside a reactive().
-  #
-  # Pattern:
-  #   my_lm        <- lm(your_y ~ your_x1 + your_x2, data = your_clean_df)
-  #   my_lm_glance <- broom::glance(my_lm)
-  #   my_lm_tidy   <- broom::tidy(my_lm)
-  #   my_lm_aug    <- broom::augment(my_lm, data = your_clean_df)
-  # --- YOUR CODE HERE (STEP 7: Fit lm() Model) --------------------------------
+  output$lm_trend_text <- renderUI({
+    b <- gap_lm_tidy |> filter(term == "share_retail")
+    p(tags$b("Insight: "),
+      sprintf("Retail share and the pay gap move in opposite directions (r = %.2f). Holding region and the other shares fixed, each extra percentage point of retail employment narrows the gap by %s (p %s).",
+              retail_gap_cor$estimate, percent(1 - exp(0.01 * b$estimate), accuracy = 0.1),
+              if_else(b$p.value < 0.001, "< 0.001", sprintf("= %.3f", b$p.value))),
+      style = "margin-top: 8px; color: #4a5568;")
+  })
 
+  output$lm_diag_text <- renderUI({
+    top_cook <- gap_lm_aug |> slice_max(.cooksd, n = 1)
+    no_dc    <- broom::tidy(gap_lm_no_dc) |> filter(term == "share_retail")
+    p(tags$b("Diagnostics & Limitations: "),
+      sprintf("Residuals are roughly normal (Shapiro-Wilk p = %.3f). %s is highly influential (Cook's D = %.2f: widest gap, tiny retail share because federal jobs dominate); dropping it makes the retail effect stronger (%.2f, %s), so the finding does not depend on it. Limitations: only %d states, so the model has little power for interactions; healthcare shares are understated where BLS suppresses small counties; industry shares are private-sector while totals include government; omitted variables (education mix, cost of living, minimum wages, unionization) could drive both industry mix and the gap; results describe states, not individual workers.",
+              resid_shapiro$p.value, top_cook$state_abbr, top_cook$.cooksd,
+              no_dc$estimate, fmt_p(no_dc$p.value), gap_lm_glance$nobs),
+      style = "margin-top: 8px; color: #4a5568;")
+  })
 
-  # --- END STEP 7 -------------------------------------------------------------
+  # --- Model plots ------------------------------------------------------------
+  col_focus <- "#257de0"   # blue: highlighted group
+  col_alt   <- "#f47230"   # orange: comparison group
+  col_muted <- "#cbd5e1"   # gray: context marks
+  ink_1 <- "#191919"; ink_2 <- "#666666"
 
-  output$kpi_r2    <- renderValueBox({ valueBox("TODO", "Adjusted R² (from broom::glance)", color = "light-blue", width = NULL) })
-  output$kpi_n     <- renderValueBox({ valueBox("TODO", "Model Sample Size (N)", color = "teal", width = NULL) })
-  output$kpi_fstat <- renderValueBox({ valueBox("TODO", "F-Statistic & p-value", color = "green", width = NULL) })
+  output$pred_plot <- renderPlot({
+    pr  <- pred_result()
+    reg <- input$pred_region
+    region_avg <- mean(state_df$spread[state_df$region == reg])
+    d <- state_df |> mutate(group = factor(if_else(region == reg, paste(reg, "states"), "Other states"),
+                                           levels = c(paste(reg, "states"), "Other states")))
+    ggplot(d, aes(x = spread, fill = group)) +
+      annotate("rect", xmin = pr$lwr, xmax = pr$upr, ymin = -Inf, ymax = Inf, fill = col_focus, alpha = 0.12) +
+      geom_histogram(binwidth = 0.1, boundary = 3, color = "white", linewidth = 0.5) +
+      geom_vline(xintercept = region_avg, linetype = "dashed", color = ink_2, linewidth = 0.6) +
+      geom_vline(xintercept = pr$fit, color = ink_1, linewidth = 0.9) +
+      scale_fill_manual(values = setNames(c(col_focus, col_muted), levels(d$group)), name = NULL) +
+      scale_x_continuous(labels = function(x) paste0(x, "x")) +
+      scale_y_continuous(breaks = scales::breaks_pretty(), expand = expansion(mult = c(0, 0.08))) +
+      labs(title = sprintf("Predicted pay gap: %.2fx (95%% CI %.2fx to %.2fx)", pr$fit, pr$lwr, pr$upr),
+           subtitle = sprintf("vs. actual %s average of %.2fx, among all 51 states", reg, region_avg),
+           x = "Pay gap (p90 / p10)", y = "Number of states",
+           caption = str_wrap("Solid line = model prediction (shaded band = 95% CI); dashed line = actual regional average. Source: BLS OEWS May 2024, QCEW 2024.", 85)) +
+      theme_bls()
+  }, res = 96)
 
-  output$lm_coef_table <- renderTable({
-    # TODO: Return broom::tidy(my_lm) with plain-English slope interpretations
-    tibble(Term = "TODO", Estimate = "-", `p-value` = "-", `Plain-English Meaning` = "Run broom::tidy(my_lm) here")
-  }, striped = TRUE, width = "100%")
+  output$lm_trend_plot <- renderPlot({
+    d <- state_df |> mutate(group = factor(if_else(region == "South", "South", "Other regions"), levels = c("South", "Other regions")))
+    lab <- bind_rows(d |> filter(state_abbr == "DC"), d |> slice_max(share_retail, n = 1),
+                     d |> slice_max(spread, n = 2), d |> slice_min(spread, n = 2)) |>
+           distinct(state_abbr, .keep_all = TRUE)
+    ggplot(d, aes(x = 100 * share_retail, y = spread)) +
+      geom_smooth(method = "lm", formula = y ~ x, se = TRUE, color = ink_2, fill = col_muted, linewidth = 0.8) +
+      geom_point(aes(color = group, shape = group), size = 2.6) +
+      geom_text(data = lab, aes(label = state_abbr), color = ink_1, size = 3.1, nudge_y = 0.018, show.legend = FALSE) +
+      scale_color_manual(values = c(South = col_alt, `Other regions` = col_focus), name = NULL) +
+      scale_shape_manual(values = c(South = 17, `Other regions` = 16), name = NULL) +
+      scale_y_log10(labels = function(x) paste0(x, "x"), breaks = c(3, 3.5, 4, 4.5, 5)) +
+      scale_x_continuous(labels = function(x) paste0(x, "%")) +
+      labs(title = "More retail employment, narrower pay gap",
+           subtitle = sprintf("Each point is a state (n = %d); line = linear fit across all states (r = %.2f)", nrow(d), retail_gap_cor$estimate),
+           x = "Retail share of state employment (QCEW 2024)", y = "Pay gap (p90 / p10, log scale)",
+           caption = str_wrap("DC (far left) has the lowest retail share and the widest gap. Southern states (triangles) sit above the line.", 85)) +
+      theme_bls()
+  }, res = 96)
 
-  output$pred_table <- renderTable({
-    # TODO: Build a 1-row newdata tibble from input$pred_* and call predict(my_lm, newdata, interval = "confidence")
-    tibble(Metric = c("Predicted Wage", "95% Confidence Interval", "Benchmark Comparison"),
-           Value  = c("TODO: call predict(my_lm, newdata)", "TODO", "TODO"))
-  }, striped = TRUE, width = "100%")
-
-  output$pred_plot     <- renderPlot({ placeholder_plot("TODO: Plot industry distribution with vertical line at predicted wage") }, res = 96)
-  output$lm_trend_plot <- renderPlot({ placeholder_plot("TODO: Add scatter + geom_smooth(method = 'lm')") }, res = 96)
-  output$lm_resid_plot <- renderPlot({ placeholder_plot("TODO: Add Residuals vs. Fitted diagnostic plot (broom::augment)") }, res = 96)
+  output$lm_resid_plot <- renderPlot({
+    d   <- gap_lm_aug
+    lab <- d |> slice_max(.cooksd, n = 3)
+    ggplot(d, aes(x = .fitted, y = .resid)) +
+      geom_hline(yintercept = 0, color = ink_2, linewidth = 0.6) +
+      geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = ink_2, linewidth = 0.7, linetype = "dashed") +
+      geom_point(color = col_focus, size = 2.6) +
+      geom_point(data = lab, shape = 21, size = 4.6, stroke = 0.9, color = ink_1, fill = NA) +
+      geom_text(data = lab, aes(label = state_abbr), color = ink_1, size = 3.2, vjust = -1.3) +
+      scale_x_continuous(expand = expansion(mult = 0.06)) +
+      scale_y_continuous(expand = expansion(mult = 0.15)) +
+      labs(title = "Residuals vs. fitted values",
+           subtitle = "Points should scatter evenly around 0 with no curve or funnel",
+           x = "Fitted log pay gap", y = "Residual (log points)",
+           caption = str_wrap(paste0("Dashed line = loess smoother. Circled = most influential states (Cook's D): ",
+                            paste(sprintf("%s %.2f", lab$state_abbr, lab$.cooksd), collapse = ", "), "."), 85)) +
+      theme_bls()
+  }, res = 96)
 }
+
 
 # ==============================================================================
 # 4. LAUNCH THE APP
