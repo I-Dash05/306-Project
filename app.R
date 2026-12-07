@@ -266,6 +266,11 @@ features_summary <- tibble(
 
 filter_choices <- c("Total All Industries", sort(setdiff(unique(qcew$industry_clean), "Total All Industries")))
 
+# Chart 1 display order (baseline first, then by median pay), short labels & colorblind-safe colors
+industry_levels <- c("Total All Industries", "Retail Trade", "Healthcare Social Assistance", "Information Tech Media")
+industry_labels <- c("All industries", "Retail", "Healthcare", "Info & Tech")
+industry_colors <- setNames(c("#A0AEC0", "#E69F00", "#009E73", "#0072B2"), industry_levels)
+
 # ==============================================================================
 # STEP 2: RUN YOUR STATISTICAL HYPOTHESIS TESTS (Task 5A)
 # ==============================================================================
@@ -362,7 +367,7 @@ ui <- dashboardPage(
       div(
         class = "sidebar-filter-card",
         div(class = "sidebar-card-title", icon("sliders-h"), " Chart Filters"),
-        selectInput("selected_industry", "QCEW Industry (Task 3)", choices = filter_choices, selected = "Total All Industries"),
+        selectInput("selected_industry", "Highlight Industry (Chart 1 & Task 3 cards)", choices = filter_choices, selected = "Total All Industries"),
         sliderInput("min_emp", "Minimum County Employment", min = 0, max = 5000, value = 50, step = 50)
       )
     ),
@@ -669,10 +674,10 @@ ui <- dashboardPage(
         # Chart 1 + Task 3 Summary Table
         fluidRow(
           box(
-            title = "Chart 1 (Task 3 - Weighted vs. Unweighted): e.g., Violin + Boxplot + Weighted Mean",
+            title = "Chart 1 (Task 3 - Weighted vs. Unweighted): County Pay by Industry",
             status = "primary", solidHeader = TRUE, width = 7,
-            plotOutput("chart_1", height = 340),
-            p(tags$b("Insight: "), "TODO: Explain what Chart 1 reveals and note your BLS US000 verification check.", style = "margin-top: 8px; color: #4a5568;")
+            plotOutput("chart_1", height = 380),
+            uiOutput("chart_1_insight")
           ),
           box(
             title = "Task 3 Summary Table (Typical County vs. Typical Worker)",
@@ -685,10 +690,15 @@ ui <- dashboardPage(
         # Charts 2 & 3
         fluidRow(
           box(
-            title = "Chart 2: TODO (e.g., Indexed Line or Histogram + Density)",
+            title = "Chart 2 (Q1): Pay Skew by Occupation Group",
             status = "primary", solidHeader = TRUE, width = 6,
-            plotOutput("chart_2", height = 330),
-            p(tags$b("Insight: "), "TODO: Write your plain-English insight for Chart 2.", style = "margin-top: 8px; color: #4a5568;")
+            selectInput("chart2_metric", "Show and sort by",
+                        choices = c("Pay skew (mean vs. median)" = "pay_skew",
+                                    "90/10 pay ratio"            = "spread",
+                                    "Dollar gap (p90 - p10)"     = "dollar_gap"),
+                        selected = "pay_skew"),
+            plotOutput("chart_2", height = 560),
+            uiOutput("chart_2_insight")
           ),
           box(
             title = "Chart 3: TODO (e.g., Calendar Heatmap or Faceted Small Multiples)",
@@ -875,8 +885,135 @@ server <- function(input, output, session) {
   })
 
   # TODO: Replace each placeholder_plot(...) below with your real ggplot2 charts!
-  output$chart_1 <- renderPlot({ placeholder_plot("TODO: Add Chart 1 (e.g., Violin + Boxplot + Weighted Mean)") }, res = 96)
-  output$chart_2 <- renderPlot({ placeholder_plot("TODO: Add Chart 2 (e.g., Indexed Line or Histogram + Density)") }, res = 96)
+  # Chart 1: county pay for each industry.
+  # Box = typical county, diamond = typical worker.
+  chart1_data <- reactive({
+    qcew |>
+      filter(annual_avg_emplvl >= input$min_emp) |>
+      mutate(industry = factor(industry_clean, levels = industry_levels))
+  })
+
+  chart1_summary <- reactive({
+    chart1_data() |>
+      group_by(industry) |>
+      summarise(counties = n(),
+                unw = median(avg_annual_pay),
+                wtd = sum(total_annual_wages) / sum(annual_avg_emplvl),
+                .groups = "drop")
+  })
+
+  output$chart_1 <- renderPlot({
+    d <- chart1_data()
+    s <- chart1_summary()
+    validate(need(nrow(d) > 0, "No counties meet the minimum-employment filter."))
+
+    sel <- input$selected_industry
+    # Highlight the chosen industry; "Total All Industries" means show all three at full strength
+    hi <- if (sel == "Total All Industries") setdiff(industry_levels, "Total All Industries") else sel
+    d <- d |> mutate(hl = industry %in% hi)
+    s <- s |> mutate(hl = industry %in% hi)
+
+    # x-axis labels carry the two Task 3 numbers so nothing overlaps the violins
+    k <- label_dollar(scale = 1e-3, accuracy = 1, suffix = "k")
+    x_labs <- setNames(sprintf("%s\nmedian county %s\nper worker %s", industry_labels[match(s$industry, industry_levels)], k(s$unw), k(s$wtd)),
+                       as.character(s$industry))
+
+    ggplot(d, aes(x = industry, y = avg_annual_pay, fill = industry)) +
+      geom_violin(aes(alpha = hl), color = NA, scale = "width", width = 0.75, trim = TRUE) +
+      geom_boxplot(width = 0.14, outlier.shape = NA, fill = "white", color = "#2d3748", alpha = 0.9, linewidth = 0.4) +
+      geom_point(data = s, aes(x = industry, y = wtd), shape = 23, size = 3.6, fill = "#1a202c", color = "white", stroke = 0.8,
+                 inherit.aes = FALSE) +
+      scale_y_log10(labels = label_dollar(scale = 1e-3, accuracy = 1, suffix = "k"),
+                    breaks = c(20e3, 30e3, 50e3, 75e3, 100e3, 150e3, 250e3, 500e3)) +
+      scale_x_discrete(labels = x_labs) +
+      scale_fill_manual(values = industry_colors, guide = "none") +
+      scale_alpha_manual(values = c(`TRUE` = 0.85, `FALSE` = 0.25), guide = "none") +
+      labs(title = "County Average Pay by Industry",
+           subtitle = sprintf("County average pay, log scale (counties with >= %s workers)\nBox = median county  |  \u25C6 = average pay per worker",
+                              comma(input$min_emp)),
+           x = NULL, y = "County average annual pay",
+           caption = "Source: BLS QCEW 2024 county annual averages") +
+      theme_bls() +
+      theme(axis.text.x = element_text(size = 8, lineheight = 1.1, color = "#2d3748"))
+  }, res = 96)
+
+  output$chart_1_insight <- renderUI({
+    s <- chart1_summary() |> mutate(gap = wtd / unw - 1)
+    g <- function(ind, col) s[[col]][s$industry == ind]
+    req(nrow(s) == length(industry_levels))
+    p(tags$b("Insight: "),
+      sprintf("Tech workers earn %s on average, %.1f times the median tech county (%s), because tech jobs cluster in a few high-paying counties, explaining the wide and top-heavy shape. Retail and healthcare gaps are much smaller (%s and %s).",
+              usd(g("Information Tech Media", "wtd")), g("Information Tech Media", "wtd") / g("Information Tech Media", "unw"),
+              usd(g("Information Tech Media", "unw")),
+              percent(g("Retail Trade", "gap"), accuracy = 1), percent(g("Healthcare Social Assistance", "gap"), accuracy = 1)),
+      style = "margin-top: 8px; color: #4a5568;")
+  })
+  # Chart 2: one bar per occupation group (employment-weighted across its occupations).
+  # The dropdown picks the measure shown and the sort order.
+  chart2_metrics <- list(
+    pay_skew   = list(label = "How far mean pay sits above median pay", fmt = function(x) percent(x - 1, accuracy = 1), base = 1,
+                      rank = "Skew is largest in %s (mean %s above median) and smallest in %s (%s)."),
+    spread     = list(label = "90th percentile pay / 10th percentile pay", fmt = function(x) sprintf("%.1fx", x), base = 0,
+                      rank = "The 90/10 ratio is widest in %s (%s) and narrowest in %s (%s)."),
+    dollar_gap = list(label = "90th percentile pay minus 10th percentile pay", fmt = label_dollar(scale = 1e-3, accuracy = 1, suffix = "k"), base = 0,
+                      rank = "The dollar gap is largest in %s (%s) and smallest in %s (%s).")
+  )
+
+  # Shorter group names so each bar label fits on one line
+  short_group <- function(x) {
+    x |>
+      str_replace("Arts, Design, Entertainment, Sports, and Media", "Arts, Design & Media") |>
+      str_replace("Building and Grounds Cleaning and Maintenance", "Building & Grounds Maintenance") |>
+      str_replace("Educational Instruction and Library", "Education & Library") |>
+      str_replace("Healthcare Practitioners and Technical", "Healthcare Practitioners") |>
+      str_replace("Food Preparation and Serving Related", "Food Preparation & Serving") |>
+      str_replace("Business and Financial Operations", "Business & Financial") |>
+      str_replace("Office and Administrative Support", "Office & Admin Support") |>
+      str_replace("Installation, Maintenance, and Repair", "Installation & Repair") |>
+      str_replace(" and Related$", "") |>
+      str_replace(",? and ", " & ")
+  }
+
+  chart2_data <- reactive({
+    m <- input$chart2_metric
+    group_skew |>
+      mutate(value = .data[[m]],
+             # * marks groups with top-coded occupations (their p90 is a lower bound)
+             short = short_group(major_title),
+             group = paste0(short, if_else(top_coded > 0, " *", "")),
+             group = fct_reorder(group, value))
+  })
+
+  output$chart_2 <- renderPlot({
+    req(input$chart2_metric)
+    d   <- chart2_data()
+    met <- chart2_metrics[[input$chart2_metric]]
+    rng <- range(d$value)
+
+    ggplot(d, aes(x = value, y = group)) +
+      geom_segment(aes(x = met$base, xend = value, yend = group), linewidth = 4.2, color = "#2b6cb0") +
+      geom_text(aes(label = met$fmt(value)), hjust = -0.15, size = 3, color = "#2d3748") +
+      scale_x_continuous(labels = met$fmt, expand = expansion(mult = c(0, 0.14)),
+                         limits = c(met$base, NA)) +
+      labs(title = "Pay Distribution by Occupation Group",
+           subtitle = met$label,
+           x = NULL, y = NULL,
+           caption = "* Some wages capped at $239,200, so the true value is higher.\nGroups are employment-weighted across their occupations. Source: BLS OEWS May 2024.") +
+      theme_bls(base_size = 11) +
+      theme(axis.text.y = element_text(size = 9, color = "#2d3748"),
+            plot.title.position = "plot", plot.caption.position = "plot",
+            panel.grid.major.y = element_blank())
+  }, res = 96)
+
+  output$chart_2_insight <- renderUI({
+    req(input$chart2_metric)
+    d   <- chart2_data() |> arrange(desc(value))
+    met <- chart2_metrics[[input$chart2_metric]]
+    p(tags$b("Insight: "),
+      sprintf("Mean pay is above median pay in all %d groups, so top earners pull the average up everywhere. ", nrow(d)),
+      sprintf(met$rank, d$short[1], met$fmt(d$value[1]), d$short[nrow(d)], met$fmt(d$value[nrow(d)])),
+      style = "margin-top: 8px; color: #4a5568;")
+  })
   output$chart_3 <- renderPlot({ placeholder_plot("TODO: Add Chart 3 (e.g., Calendar Heatmap or Faceted Small Multiples)") }, res = 96)
   output$chart_4 <- renderPlot({ placeholder_plot("TODO: Add Chart 4 (e.g., Dumbbell Range or Horizontal Bar Chart)") }, res = 96)
   output$chart_5 <- renderPlot({ placeholder_plot("TODO: Add Chart 5 (e.g., Scatter / Bubble Plot or State Density)") }, res = 96)
