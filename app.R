@@ -368,7 +368,7 @@ ui <- dashboardPage(
         class = "sidebar-filter-card",
         div(class = "sidebar-card-title", icon("sliders-h"), " Chart Filters"),
         selectInput("selected_industry", "Highlight Industry (Chart 1 & Task 3 cards)", choices = filter_choices, selected = "Total All Industries"),
-        sliderInput("min_emp", "Minimum County Employment", min = 0, max = 5000, value = 50, step = 50)
+        sliderInput("min_emp", "Minimum County Employment", min = 0, max = 5000, value = 50, step = 50),
       )
     ),
 
@@ -692,29 +692,40 @@ ui <- dashboardPage(
           box(
             title = "Chart 2 (Q1): Pay Skew by Occupation Group",
             status = "primary", solidHeader = TRUE, width = 6,
-            selectInput("chart2_metric", "Show and sort by",
-                        choices = c("Pay skew (mean vs. median)" = "pay_skew",
-                                    "90/10 pay ratio"            = "spread",
-                                    "Dollar gap (p90 - p10)"     = "dollar_gap"),
-                        selected = "pay_skew"),
+            selectInput("chart2_metric", "Show and sort by", choices = c("Pay skew (mean vs. median)" = "pay_skew", "90/10 pay ratio" = "spread","Dollar gap (p90 - p10)" = "dollar_gap"), selected = "pay_skew"),
             plotOutput("chart_2", height = 560),
             uiOutput("chart_2_insight")
           ),
           box(
-            title = "Chart 3: TODO (e.g., Calendar Heatmap or Faceted Small Multiples)",
-            status = "primary", solidHeader = TRUE, width = 6,
+            title = "Chart 3 (Q2): Regional Wage Differences",
+            width = 6,
+            status = "primary",
+            solidHeader = TRUE,
+            selectInput("heatmap_metric", "Show wages by", choices = c("Annual Wages ($)" = "wages", "Difference from Overall Metro Average (%)" = "percent"), selected = "wages"),
             plotOutput("chart_3", height = 330),
-            p(tags$b("Insight: "), "TODO: Write your plain-English insight for Chart 3.", style = "margin-top: 8px; color: #4a5568;")
+            p(tags$b("Insight: "), "The South has the lowest average metropolitan
+              wages across all three percentiles. The relative gap between the
+              highest- and lowest-paying regions is largest at the 10th percentile
+              (27.4%), suggesting that geographic wage differences may be particularly
+              important for lower-paid workers. Compared with the overall metropolitan
+              average, the Northeast and West exceed the benchmark across all three percentiles,
+              while the South falls below it. The Midwest remains close to the benchmark at the 
+              10th percentile and median but falls below it at the 90th percentile."
+            )
           )
         ),
 
         # Charts 4 & 5
         fluidRow(
           box(
-            title = "Chart 4: TODO (e.g., Dumbbell Range Plot or Horizontal Bar Chart)",
-            status = "primary", solidHeader = TRUE, width = 6,
-            plotOutput("chart_4", height = 330),
-            p(tags$b("Insight: "), "TODO: Write your plain-English insight for Chart 4.", style = "margin-top: 8px; color: #4a5568;")
+            title = "Chart 4 (Q1): Occupations with the Widest Wage Gaps",
+            status = "primary",
+            solidHeader = TRUE,
+            width = 6,
+            selectInput("chart4_group", "Occupation group:", choices = c("All Occupations", sort(unique(na.omit(occ_groups$major_title)))), selected = "All Occupations"),
+            sliderInput("chart4_n", "Show top N occupations:", min = 5, max = 20, value = 15, step = 1),
+            uiOutput("chart_4_container"),
+            uiOutput("chart_4_insight")
           ),
           box(
             title = "Chart 5: TODO (e.g., Scatter / Bubble Plot or State Density)",
@@ -1014,8 +1025,257 @@ server <- function(input, output, session) {
       sprintf(met$rank, d$short[1], met$fmt(d$value[1]), d$short[nrow(d)], met$fmt(d$value[nrow(d)])),
       style = "margin-top: 8px; color: #4a5568;")
   })
-  output$chart_3 <- renderPlot({ placeholder_plot("TODO: Add Chart 3 (e.g., Calendar Heatmap or Faceted Small Multiples)") }, res = 96)
-  output$chart_4 <- renderPlot({ placeholder_plot("TODO: Add Chart 4 (e.g., Dumbbell Range or Horizontal Bar Chart)") }, res = 96)
+  
+  output$chart_3 <- renderPlot({
+    regional_pay <- msa_region |>
+      group_by(region) |>
+      summarise(
+        a_pct10 = mean(a_pct10, na.rm = TRUE),
+        a_median = mean(a_median, na.rm = TRUE),
+        a_pct90 = mean(a_pct90, na.rm = TRUE),
+        .groups = "drop"
+      ) |>
+      pivot_longer(
+        cols = c(a_pct10, a_median, a_pct90),
+        names_to = "percentile",
+        values_to = "pay"
+      )
+    
+    national_pay <- msa_region |>
+      summarise(
+        a_pct10 = mean(a_pct10, na.rm = TRUE),
+        a_median = mean(a_median, na.rm = TRUE),
+        a_pct90 = mean(a_pct90, na.rm = TRUE)
+      ) |>
+      pivot_longer(
+        cols = everything(),
+        names_to = "percentile",
+        values_to = "national_pay"
+      )
+    
+    regional_pay <- regional_pay |>
+      left_join(national_pay, by = "percentile") |>
+      mutate(
+        pay_difference = pay / national_pay - 1,
+        percentile = factor(
+          percentile,
+          levels = c("a_pct10", "a_median", "a_pct90"),
+          labels = c("10th Percentile", "Median", "90th Percentile")
+        ),
+        region = factor(
+          region,
+          levels = c("South", "Midwest", "West", "Northeast")
+      ))
+    
+    if (input$heatmap_metric == "wages") {
+      
+      ggplot(regional_pay,
+             aes(x = percentile, y = region, fill = pay)) +
+        geom_tile(color = "white", linewidth = 1) +
+        geom_text(aes(label = dollar(pay)), color = "white") +
+        scale_fill_gradient(
+          low = "#7899B8",
+          high = "#123B60",
+          labels = label_dollar(scale = 1/1000, suffix = "k"),
+          breaks = c(30000, 50000, 70000, 90000, 110000),
+          guide = guide_colorbar(barwidth = 12, barheight = 0.8)) +
+        labs(
+          title = "Annual Wages by Census Region",
+          subtitle = "Average metropolitan wage percentiles",
+          x = NULL,
+          y = NULL,
+          fill = "Annual Wage",
+          caption = "Source: BLS May 2024 OEWS"
+        ) +
+        theme_bls() + 
+        theme(
+          panel.grid = element_blank(),
+          axis.ticks = element_blank()
+        )
+      
+    } else {
+      
+      ggplot(regional_pay,
+             aes(x = percentile, y = region,
+                 fill = pay_difference)) +
+        geom_tile(color = "white", linewidth = 1) +
+        geom_text(aes(label = percent(pay_difference,
+                                      accuracy = 0.1))) +
+        scale_fill_gradient2(
+          low = "#D97706",
+          mid = "white",
+          high = "#0072B2",
+          midpoint = 0,
+          labels = label_percent(),
+          guide = guide_colorbar(
+            barwidth = 12,
+            barheight = 0.8
+          )
+        ) +
+        labs(
+          title = "Regional Wages Relative to Overall Metro Average",
+          subtitle = "Percentage difference at each wage percentile",
+          x = NULL,
+          y = NULL,
+          fill = "Difference",
+          caption = "Source: BLS May 2024 OEWS"
+        ) +
+        theme_bls() +
+        theme(
+          panel.grid = element_blank(),
+          axis.ticks = element_blank()
+        )
+    }
+    
+  }, res = 96)
+  
+  output$chart_4_container <- renderUI({
+    plotOutput(
+      "chart_4",
+      height = paste0(200 + 55 * input$chart4_n, "px")
+    )
+  })
+  
+  chart4_data <- reactive({
+    
+    occupation_pay <- occ_groups |>
+      filter(
+        !top_coded,
+        !top_coded_median,
+        a_pct10 > 0,
+        a_pct10 <= a_median,
+        a_median <= a_pct90
+      )
+    
+    if (input$chart4_group != "All Occupations") {
+      occupation_pay <- occupation_pay |>
+        filter(major_title == input$chart4_group)
+    }
+    
+    occupation_pay <- occupation_pay |>
+      arrange(desc(dollar_gap)) |>
+      slice_head(n = input$chart4_n) |>
+      mutate(
+        occ_title = factor(
+          occ_title,
+          levels = rev(occ_title)
+        )
+      )
+    
+    occupation_pay
+  })
+  
+  output$chart_4 <- renderPlot({
+    
+    occupation_pay <- chart4_data()
+    
+    validate(
+      need(nrow(occupation_pay) > 0,
+           "No occupations with complete wage ranges.")
+    )
+    
+    ggplot(occupation_pay, aes(y = occ_title)) +
+      
+      geom_segment(
+        aes(
+          x = a_pct10,
+          xend = a_pct90,
+          yend = occ_title
+        ),
+        color = "gray70",
+        linewidth = 1.5
+      ) +
+      
+      geom_point(
+        aes(x = a_pct10, color = "10th Percentile"),
+        size = 3
+      ) +
+      
+      geom_point(
+        aes(x = a_pct90, color = "90th Percentile"),
+        size = 3
+      ) +
+      
+      scale_color_manual(
+        values = c(
+          "10th Percentile" = "#D97706",
+          "90th Percentile" = "#0072B2"
+        ),
+        breaks = c(
+          "10th Percentile",
+          "90th Percentile"
+        ),
+        guide = guide_legend(nrow = 1)) +
+      
+      scale_x_continuous(labels = label_dollar(scale = 1/1000, suffix = "k")) +
+      
+      scale_y_discrete(labels = function(x) str_wrap(x, width = 28)) +
+      
+      labs(
+        title = "Occupations with the Widest Wage Gaps",
+        subtitle = paste(
+          "Top", nrow(occupation_pay), "|",
+          input$chart4_group
+        ),
+        x = "Annual Wage ($)",
+        y = NULL,
+        color = NULL,
+        caption = "Source: BLS May 2024 OEWS\nCapped wage ranges excluded"
+      ) +
+      
+      theme_bls() +
+      
+      theme(
+        panel.grid.major.y = element_blank(),
+        panel.grid.minor = element_blank(),
+        axis.text.y = element_text(size = 9, lineheight = 0.9),
+        plot.title.position = "plot",
+        plot.caption.position = "plot",
+        plot.title = element_text(size = 13),
+        plot.subtitle = element_text(size = 10),
+        plot.caption = element_text(size = 8),
+        legend.position = "top",
+        legend.location = "plot",
+        legend.justification = "center",
+        legend.text = element_text(size = 9)
+      )
+    
+  }, res = 96)
+  
+  output$chart_4_insight <- renderUI({
+    
+    occupation_pay <- chart4_data()
+    
+    validate(
+      need(nrow(occupation_pay) > 0,
+           "No occupations with complete wage ranges.")
+    )
+    
+    widest_gap <- occupation_pay |>
+      slice_head(n = 1)
+    
+    p(
+      tags$b("Insight: "),
+      sprintf(
+        paste0(
+          "Among occupations with fully reported wage ranges ",
+          "in the selected group, %s has the widest wage gap. ",
+          "Annual wages range from %s at the 10th percentile ",
+          "to %s at the 90th percentile, a difference of %s. ",
+          "The 90th percentile wage is %.2f times the 10th ",
+          "percentile wage. This highlights how substantial ",
+          "wage inequality can exist even within the same occupation."
+        ),
+        as.character(widest_gap$occ_title),
+        dollar(widest_gap$a_pct10),
+        dollar(widest_gap$a_pct90),
+        dollar(widest_gap$dollar_gap),
+        widest_gap$spread_ratio
+      ),
+      style = "margin-top: 8px; color: #4a5568;"
+    )
+    
+  })
   output$chart_5 <- renderPlot({ placeholder_plot("TODO: Add Chart 5 (e.g., Scatter / Bubble Plot or State Density)") }, res = 96)
   output$chart_6 <- renderPlot({ placeholder_plot("TODO: Add Chart 6 (e.g., Choropleth Map, Treemap, or Beeswarm Plot)") }, res = 96)
 
