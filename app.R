@@ -740,6 +740,10 @@ ui <- dashboardPage(
           box(
             title = "Chart 2 (Q1): Pay Skew by Occupation Group",
             status = "primary", solidHeader = TRUE, width = 6,
+            radioButtons("chart2_weight", "Average each group's occupations",
+                         choices = c("By workers (employment-weighted)" = "workers",
+                                     "Equally (each occupation counts once)" = "occupations"),
+                         selected = "workers", inline = TRUE),
             plotOutput("chart_2", height = 560),
             uiOutput("chart_2_insight")
           ),
@@ -1029,24 +1033,39 @@ server <- function(input, output, session) {
   # Occupations whose median is capped at $239,200: median understated, so skew overstated
   capped_median_n <- occ_groups |> group_by(major_title) |> summarise(capped_med = sum(top_coded_median), .groups = "drop")
 
-  chart2_data <- group_skew |>
-    left_join(capped_median_n, by = "major_title") |>
-    mutate(short = short_group(major_title),
-           group = paste0(short, if_else(capped_med > 0, " *", "")),
-           group = fct_reorder(group, pay_skew))
+  # Two ways to average a group's occupations: weighted by workers (group_skew) or
+  # each occupation counting once. Ranks keep both so the insight can name the biggest mover.
+  chart2_both <- occ_groups |>
+    group_by(major_title) |>
+    summarise(skew_workers     = weighted.mean(pay_skew, tot_emp),
+              skew_occupations = mean(pay_skew),
+              capped_med       = sum(top_coded_median), .groups = "drop") |>
+    mutate(rank_workers = rank(-skew_workers), rank_occupations = rank(-skew_occupations),
+           short = short_group(major_title))
+
+  chart2_data <- reactive({
+    req(input$chart2_weight)
+    chart2_both |>
+      mutate(pay_skew = .data[[paste0("skew_", input$chart2_weight)]],
+             group = paste0(short, if_else(capped_med > 0, " *", "")),
+             group = fct_reorder(group, pay_skew))
+  })
 
   skew_fmt <- function(x) percent(x - 1, accuracy = 1)
 
   output$chart_2 <- renderPlot({
-    ggplot(chart2_data, aes(x = pay_skew, y = group)) +
+    d <- chart2_data()
+    ggplot(d, aes(x = pay_skew, y = group)) +
       geom_segment(aes(x = 1, xend = pay_skew, yend = group), linewidth = 4.2, color = "#2b6cb0") +
       geom_text(aes(label = skew_fmt(pay_skew)), hjust = -0.15, size = 3, color = "#2d3748") +
       scale_x_continuous(labels = skew_fmt, expand = expansion(mult = c(0, 0.14)), limits = c(1, NA)) +
       labs(title = "Pay Skew by Occupation Group",
-           subtitle = "How far mean pay sits above median pay",
+           subtitle = sprintf("How far mean pay sits above median pay (%s)",
+                              if_else(input$chart2_weight == "workers", "occupations weighted by workers",
+                                      "each occupation counts once")),
            x = NULL, y = NULL,
-           caption = sprintf("* Includes %d occupations with median pay capped at $239,200, so skew is overstated.\nGroups are employment-weighted across their occupations. Source: BLS OEWS May 2024.",
-                             sum(chart2_data$capped_med))) +
+           caption = sprintf("* Includes %d occupations with median pay capped at $239,200, so skew is overstated.\nSource: BLS OEWS May 2024.",
+                             sum(d$capped_med))) +
       theme_bls(base_size = 11) +
       theme(axis.text.y = element_text(size = 9, color = "#2d3748"),
             plot.title.position = "plot", plot.caption.position = "plot",
@@ -1054,10 +1073,13 @@ server <- function(input, output, session) {
   }, res = 96)
 
   output$chart_2_insight <- renderUI({
-    d <- chart2_data |> arrange(desc(pay_skew))
+    d  <- chart2_data() |> arrange(desc(pay_skew))
+    mv <- chart2_both |> slice_max(abs(rank_workers - rank_occupations), n = 1, with_ties = FALSE)
     p(tags$b("Insight: "),
-      sprintf("Mean pay is above median pay in all %d groups, so top earners pull the average up everywhere. Skew is largest in %s (mean %s above median) and smallest in %s (%s).",
+      sprintf("Mean pay is above median pay in all %d groups, so top earners pull the average up everywhere. Skew is largest in %s (mean %s above median) and smallest in %s (%s). ",
               nrow(d), d$short[1], skew_fmt(d$pay_skew[1]), d$short[nrow(d)], skew_fmt(d$pay_skew[nrow(d)])),
+      sprintf("Counting each occupation once moves %s from #%d to #%d, because its small, highly paid specialties count as much as its large ones.",
+              mv$short, as.integer(mv$rank_workers), as.integer(mv$rank_occupations)),
       style = "margin-top: 8px; color: #4a5568;")
   })
   
