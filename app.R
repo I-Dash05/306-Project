@@ -5,7 +5,7 @@
 #   0. Prerequisites: Make sure R (>= 4.1.0, recommended 4.4.x or 4.5.x) and
 #      RStudio Desktop are installed on your computer first, along with the
 #      required packages (run once inside the R Console):
-#        install.packages(c("shiny", "shinydashboard", "tidyverse", "scales", "broom", "ggrepel"))
+#        install.packages(c("shiny", "shinydashboard", "tidyverse", "scales", "broom", "ggrepel", "maps"))
 #   1. Download the BLS CSVs into `data/` (run once in Terminal):
 #        Rscript fetch_bls_data.R
 #   2. Do NOT rename this file - leave it named `app.R` right next to the `data/`
@@ -40,6 +40,7 @@ library(lubridate)
 library(scales)
 library(broom)
 library(ggrepel)
+library(maps)
 
 # Shared colorblind-safe ggplot2 theme (feel free to customize)
 theme_bls <- function(base_size = 12) {
@@ -279,6 +280,40 @@ scatter_choices <- oews_msa_clean |>
   filter(n >= 50) |>
   pull(occ_title) |> sort()
 region_colors <- c(Midwest = "#E69F00", Northeast = "#56B4E9", South = "#009E73", West = "#CC79A7")
+
+# Chart 6: U.S. map. Lower 48 + DC get real outlines (maps package); states too
+# small to hold text, plus Alaska and Hawaii (not in maps), get labeled callouts.
+state_names <- tibble(state_abbr = c(state.abb, "DC"), state_name = c(state.name, "District of Columbia"))
+state_shapes <- map_data("state") |>
+  left_join(state_names |> mutate(region = tolower(state_name)), by = "region")
+
+callout_states <- c("VT", "NH", "MA", "RI", "CT", "NJ", "DE", "MD", "DC")
+# Where each state's label goes: inside the state (center), or in a callout column / inset
+state_labels <- tibble(state_abbr = c(state.abb, "DC"),
+                       x = c(state.center$x, -77.03), y = c(state.center$y, 38.90)) |>
+  mutate(
+    # nudge a few centers that sit badly in the default positions
+    x = case_when(state_abbr == "FL" ~ -81.6, state_abbr == "MI" ~ -84.6, state_abbr == "LA" ~ -92.4,
+                  state_abbr == "KY" ~ -85.0, state_abbr == "ID" ~ -114.6, TRUE ~ x),
+    y = case_when(state_abbr == "FL" ~ 28.3, state_abbr == "MI" ~ 43.3, state_abbr == "LA" ~ 31.0,
+                  state_abbr == "ID" ~ 43.8, TRUE ~ y),
+    type = case_when(state_abbr %in% c("AK", "HI") ~ "inset",
+                     state_abbr %in% callout_states ~ "callout",
+                     TRUE ~ "inside"),
+    # callout boxes stacked in the Atlantic; AK / HI boxes below the Southwest
+    lab_x = case_when(type == "callout" ~ -66.5,
+                      state_abbr == "AK" ~ -120.5, state_abbr == "HI" ~ -115.5, TRUE ~ x),
+    lab_y = case_when(type == "callout" ~ 44.6 - 1.15 * (match(state_abbr, callout_states) - 1),
+                      type == "inset" ~ 26.5, TRUE ~ y)
+  )
+stopifnot(setequal(state_labels$state_abbr, state_df$state_abbr))
+
+chart6_vars <- list(
+  spread       = list(label = "90/10 Pay Ratio",           noun = "the 90/10 pay ratio",       fmt = function(x) sprintf("%.1fx", x)),
+  share_retail = list(label = "Retail Share of Jobs",      noun = "the retail share",          fmt = label_percent(accuracy = 0.1)),
+  share_health = list(label = "Healthcare Share of Jobs",  noun = "the healthcare share",      fmt = label_percent(accuracy = 0.1)),
+  share_info   = list(label = "Info & Tech Share of Jobs", noun = "the info & tech share",     fmt = label_percent(accuracy = 0.1))
+)
 
 # ==============================================================================
 # STEP 2: RUN YOUR STATISTICAL HYPOTHESIS TESTS (Task 5A)
@@ -705,7 +740,6 @@ ui <- dashboardPage(
           box(
             title = "Chart 2 (Q1): Pay Skew by Occupation Group",
             status = "primary", solidHeader = TRUE, width = 6,
-            selectInput("chart2_metric", "Show and sort by", choices = c("Pay skew (mean vs. median)" = "pay_skew", "90/10 pay ratio" = "spread","Dollar gap (p90 - p10)" = "dollar_gap"), selected = "pay_skew"),
             plotOutput("chart_2", height = 560),
             uiOutput("chart_2_insight")
           ),
@@ -751,10 +785,13 @@ ui <- dashboardPage(
         # Chart 6
         fluidRow(
           box(
-            title = "Chart 6: TODO (e.g., Choropleth Map, Treemap, or Beeswarm Plot)",
+            title = "Chart 6 (Q3 / Q4): Pay Gaps and Industry Mix by State",
             status = "primary", solidHeader = TRUE, width = 12,
-            plotOutput("chart_6", height = 340),
-            p(tags$b("Insight: "), "TODO: Write your plain-English insight for Chart 6.", style = "margin-top: 8px; color: #4a5568;")
+            selectInput("chart6_var", "Map",
+                        choices = setNames(names(chart6_vars), map_chr(chart6_vars, "label")),
+                        selected = "spread"),
+            plotOutput("chart_6", height = 560),
+            uiOutput("chart_6_insight")
           )
         )
       ),
@@ -972,17 +1009,8 @@ server <- function(input, output, session) {
               percent(g("Retail Trade", "gap"), accuracy = 1), percent(g("Healthcare Social Assistance", "gap"), accuracy = 1)),
       style = "margin-top: 8px; color: #4a5568;")
   })
-  # Chart 2: one bar per occupation group (employment-weighted across its occupations).
-  # The dropdown picks the measure shown and the sort order.
-  chart2_metrics <- list(
-    pay_skew   = list(label = "How far mean pay sits above median pay", fmt = function(x) percent(x - 1, accuracy = 1), base = 1,
-                      rank = "Skew is largest in %s (mean %s above median) and smallest in %s (%s)."),
-    spread     = list(label = "90th percentile pay / 10th percentile pay", fmt = function(x) sprintf("%.1fx", x), base = 0,
-                      rank = "The 90/10 ratio is widest in %s (%s) and narrowest in %s (%s)."),
-    dollar_gap = list(label = "90th percentile pay minus 10th percentile pay", fmt = label_dollar(scale = 1e-3, accuracy = 1, suffix = "k"), base = 0,
-                      rank = "The dollar gap is largest in %s (%s) and smallest in %s (%s).")
-  )
-
+  # Chart 2: pay skew (mean / median) for each occupation group, employment-weighted
+  # across its occupations. Bars start at "mean = median" (0%).
   # Shorter group names so each bar label fits on one line
   short_group <- function(x) {
     x |>
@@ -998,31 +1026,27 @@ server <- function(input, output, session) {
       str_replace(",? and ", " & ")
   }
 
-  chart2_data <- reactive({
-    m <- input$chart2_metric
-    group_skew |>
-      mutate(value = .data[[m]],
-             # * marks groups with top-coded occupations (their p90 is a lower bound)
-             short = short_group(major_title),
-             group = paste0(short, if_else(top_coded > 0, " *", "")),
-             group = fct_reorder(group, value))
-  })
+  # Occupations whose median is capped at $239,200: median understated, so skew overstated
+  capped_median_n <- occ_groups |> group_by(major_title) |> summarise(capped_med = sum(top_coded_median), .groups = "drop")
+
+  chart2_data <- group_skew |>
+    left_join(capped_median_n, by = "major_title") |>
+    mutate(short = short_group(major_title),
+           group = paste0(short, if_else(capped_med > 0, " *", "")),
+           group = fct_reorder(group, pay_skew))
+
+  skew_fmt <- function(x) percent(x - 1, accuracy = 1)
 
   output$chart_2 <- renderPlot({
-    req(input$chart2_metric)
-    d   <- chart2_data()
-    met <- chart2_metrics[[input$chart2_metric]]
-    rng <- range(d$value)
-
-    ggplot(d, aes(x = value, y = group)) +
-      geom_segment(aes(x = met$base, xend = value, yend = group), linewidth = 4.2, color = "#2b6cb0") +
-      geom_text(aes(label = met$fmt(value)), hjust = -0.15, size = 3, color = "#2d3748") +
-      scale_x_continuous(labels = met$fmt, expand = expansion(mult = c(0, 0.14)),
-                         limits = c(met$base, NA)) +
-      labs(title = "Pay Distribution by Occupation Group",
-           subtitle = met$label,
+    ggplot(chart2_data, aes(x = pay_skew, y = group)) +
+      geom_segment(aes(x = 1, xend = pay_skew, yend = group), linewidth = 4.2, color = "#2b6cb0") +
+      geom_text(aes(label = skew_fmt(pay_skew)), hjust = -0.15, size = 3, color = "#2d3748") +
+      scale_x_continuous(labels = skew_fmt, expand = expansion(mult = c(0, 0.14)), limits = c(1, NA)) +
+      labs(title = "Pay Skew by Occupation Group",
+           subtitle = "How far mean pay sits above median pay",
            x = NULL, y = NULL,
-           caption = "* Some wages capped at $239,200, so the true value is higher.\nGroups are employment-weighted across their occupations. Source: BLS OEWS May 2024.") +
+           caption = sprintf("* Includes %d occupations with median pay capped at $239,200, so skew is overstated.\nGroups are employment-weighted across their occupations. Source: BLS OEWS May 2024.",
+                             sum(chart2_data$capped_med))) +
       theme_bls(base_size = 11) +
       theme(axis.text.y = element_text(size = 9, color = "#2d3748"),
             plot.title.position = "plot", plot.caption.position = "plot",
@@ -1030,12 +1054,10 @@ server <- function(input, output, session) {
   }, res = 96)
 
   output$chart_2_insight <- renderUI({
-    req(input$chart2_metric)
-    d   <- chart2_data() |> arrange(desc(value))
-    met <- chart2_metrics[[input$chart2_metric]]
+    d <- chart2_data |> arrange(desc(pay_skew))
     p(tags$b("Insight: "),
-      sprintf("Mean pay is above median pay in all %d groups, so top earners pull the average up everywhere. ", nrow(d)),
-      sprintf(met$rank, d$short[1], met$fmt(d$value[1]), d$short[nrow(d)], met$fmt(d$value[nrow(d)])),
+      sprintf("Mean pay is above median pay in all %d groups, so top earners pull the average up everywhere. Skew is largest in %s (mean %s above median) and smallest in %s (%s).",
+              nrow(d), d$short[1], skew_fmt(d$pay_skew[1]), d$short[nrow(d)], skew_fmt(d$pay_skew[nrow(d)])),
       style = "margin-top: 8px; color: #4a5568;")
   })
   
@@ -1349,7 +1371,73 @@ server <- function(input, output, session) {
               lo$metro, percent(abs(lo$metro_pay_premium), accuracy = 1), if (lo$metro_pay_premium >= 0) "above" else "below"),
       style = "margin-top: 8px; color: #4a5568;")
   })
-  output$chart_6 <- renderPlot({ placeholder_plot("TODO: Add Chart 6 (e.g., Choropleth Map, Treemap, or Beeswarm Plot)") }, res = 96)
+  # Chart 6: tile-grid map of one state measure, picked from the dropdown
+  # Colors span the 5th-95th percentile so one outlier (e.g., DC) doesn't wash out
+  # every other state; states beyond that range take the end color.
+  chart6_data <- reactive({
+    req(input$chart6_var)
+    d <- state_df |>
+      mutate(value = .data[[input$chart6_var]]) |>
+      inner_join(state_labels, by = "state_abbr")
+    lims <- quantile(d$value, c(0.05, 0.95))
+    d |> mutate(lo = lims[1], hi = lims[2],
+                dark = rescale(squish(value, lims), from = lims) > 0.55)  # white text on dark fills
+  })
+
+  output$chart_6 <- renderPlot({
+    d   <- chart6_data()
+    v   <- chart6_vars[[input$chart6_var]]
+    shp <- state_shapes |> inner_join(d |> select(state_abbr, value), by = "state_abbr")
+    ins <- d |> filter(type == "inside")
+    box <- d |> filter(type != "inside")      # callouts + AK / HI
+    cap <- if (str_starts(input$chart6_var, "share_")) {
+      "Source: BLS QCEW 2024. Shares use private jobs in counties BLS publishes;\nsmall-county suppression understates them in rural states."
+    } else {
+      "Source: BLS OEWS May 2024 (state, all occupations)."
+    }
+
+    ggplot() +
+      geom_polygon(data = shp, aes(long, lat, group = group, fill = value), color = "white", linewidth = 0.3) +
+      # leader lines from small states to their callout boxes
+      geom_segment(data = filter(box, type == "callout"), aes(x = x, y = y, xend = lab_x - 0.9, yend = lab_y),
+                   color = "#718096", linewidth = 0.3) +
+      geom_text(data = ins, aes(x, y + 0.35, label = state_abbr, color = dark), fontface = "bold", size = 3.2) +
+      geom_text(data = ins, aes(x, y - 0.45, label = v$fmt(value), color = dark), size = 2.7) +
+      geom_label(data = box, aes(lab_x, lab_y, label = paste(state_abbr, v$fmt(value)), fill = value, color = dark),
+                 size = 3, fontface = "bold", border.colour = NA, label.r = unit(0.1, "lines"),
+                 label.padding = unit(0.2, "lines"), show.legend = FALSE) +
+      annotate("text", x = -118, y = 28.2, label = "Alaska & Hawaii", size = 2.8, color = "#4a5568") +
+      scale_fill_gradient(low = "#E3EEF7", high = "#123B60", labels = v$fmt,
+                          limits = c(d$lo[1], d$hi[1]), oob = squish,
+                          guide = guide_colorbar(barwidth = 0.8, barheight = 12)) +
+      scale_color_manual(values = c(`TRUE` = "white", `FALSE` = "#1a202c"), guide = "none") +
+      coord_quickmap(xlim = c(-125, -63.5), ylim = c(25, 49.5), clip = "off") +
+      labs(title = sprintf("%s by State", v$label), subtitle = "50 states + DC",
+           fill = NULL, caption = cap) +
+      theme_bls() +
+      theme(axis.text = element_blank(), axis.title = element_blank(), panel.grid = element_blank(),
+            legend.position = "right",
+            plot.title.position = "plot", plot.caption.position = "plot")
+  }, res = 96)
+
+  output$chart_6_insight <- renderUI({
+    d  <- chart6_data() |> arrange(desc(value))
+    v  <- chart6_vars[[input$chart6_var]]
+    hi <- d[1, ]; lo <- d[nrow(d), ]
+    first <- sprintf("%s is highest in %s (%s) and lowest in %s (%s).",
+                     str_to_sentence(v$noun), hi$area_title, v$fmt(hi$value), lo$area_title, v$fmt(lo$value))
+    second <- if (str_starts(input$chart6_var, "share_")) {
+      r <- cor(d$value, d$log_spread)
+      sprintf(" States with a higher %s have %s pay gaps (r = %.2f with the log 90/10 ratio).",
+              str_remove(v$noun, "^the "),
+              if (r > 0.1) "wider" else if (r < -0.1) "narrower" else "about the same", r)
+    } else {
+      rg <- d |> group_by(region) |> summarise(m = mean(value), .groups = "drop") |> arrange(desc(m))
+      sprintf(" By region, the average is highest in the %s (%s) and lowest in the %s (%s).",
+              rg$region[1], v$fmt(rg$m[1]), rg$region[nrow(rg)], v$fmt(rg$m[nrow(rg)]))
+    }
+    p(tags$b("Insight: "), first, second, style = "margin-top: 8px; color: #4a5568;")
+  })
 
   # --- TAB 3A OUTPUT: STATISTICAL HYPOTHESIS TESTS (Task 5A) ------------------
   output$hypothesis_test_table <- renderTable(hypothesis_results, striped = TRUE, width = "100%")
