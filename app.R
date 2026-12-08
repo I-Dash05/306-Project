@@ -1153,9 +1153,9 @@ server <- function(input, output, session) {
     
     occupation_pay <- occ_groups |>
       filter(
-        !top_coded,
-        !top_coded_median,
+        !hourly_only,
         a_pct10 > 0,
+        a_pct10 < 239200,
         a_pct10 <= a_median,
         a_median <= a_pct90
       )
@@ -1205,8 +1205,13 @@ server <- function(input, output, session) {
       ) +
       
       geom_point(
-        aes(x = a_pct90, color = "90th Percentile"),
+        aes(x = a_pct90, color = "90th Percentile", shape = if_else(top_coded, "Capped", "Exact")),
         size = 3
+      ) +
+      
+      scale_shape_manual(
+        values = c("Exact" = 16, "Capped" = 17),
+        guide = "none"
       ) +
       
       scale_color_manual(
@@ -1233,7 +1238,9 @@ server <- function(input, output, session) {
         x = "Annual Wage ($)",
         y = NULL,
         color = NULL,
-        caption = "Source: BLS May 2024 OEWS\nCapped wage ranges excluded"
+        caption = paste0(
+          "Source: BLS May 2024 OEWS\n", "Triangles indicate capped wages ($239,200+).\n",
+          "Capped wage gaps represent lower bounds.")
       ) +
       
       theme_bls() +
@@ -1261,30 +1268,54 @@ server <- function(input, output, session) {
     
     validate(
       need(nrow(occupation_pay) > 0,
-           "No occupations with complete wage ranges.")
+           "No occupations with available wage ranges.")
     )
     
     widest_gap <- occupation_pay |>
       slice_head(n = 1)
     
-    p(
-      tags$b("Insight: "),
-      sprintf(
+    if (widest_gap$top_coded) {
+      
+      insight <- sprintf(
         paste0(
-          "Among occupations with fully reported wage ranges ",
-          "in the selected group, %s has the widest wage gap. ",
-          "Annual wages range from %s at the 10th percentile ",
-          "to %s at the 90th percentile, a difference of %s. ",
-          "The 90th percentile wage is %.2f times the 10th ",
-          "percentile wage. This highlights how substantial ",
-          "wage inequality can exist even within the same occupation."
+          "%s has the largest displayed wage gap ",
+          "in the selected group. Its 10th percentile ",
+          "wage is %s, while its 90th percentile wage ",
+          "is at least %s, resulting in a wage gap ",
+          "of at least %s. The actual wage gap may ",
+          "be larger due to the BLS reporting limit."
+        ),
+        as.character(widest_gap$occ_title),
+        dollar(widest_gap$a_pct10),
+        dollar(widest_gap$a_pct90),
+        dollar(widest_gap$dollar_gap)
+      )
+      
+    } else {
+      
+      insight <- sprintf(
+        paste0(
+          "%s has the largest displayed wage gap ",
+          "in the selected group. Its 10th percentile ",
+          "wage is %s, compared to %s at the 90th ",
+          "percentile, a difference of %s. The 90th ",
+          "percentile wage is %.2f times the 10th ",
+          "percentile wage."
         ),
         as.character(widest_gap$occ_title),
         dollar(widest_gap$a_pct10),
         dollar(widest_gap$a_pct90),
         dollar(widest_gap$dollar_gap),
         widest_gap$spread_ratio
-      ),
+      )
+      
+    }
+    
+    p(
+      tags$b("Insight: "),
+      insight,
+      " This highlights the substantial wage inequality
+    that can exist within individual occupations.",
       style = "margin-top: 8px; color: #4a5568;"
     )
     
