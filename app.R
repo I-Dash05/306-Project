@@ -343,6 +343,18 @@ gap_region_tukey <- TukeyHSD(gap_region_aov)
 retail_gap_cor <- cor.test(state_df$log_spread, state_df$share_retail)
 
 sm <- grp_means(state_df, "spread"); mm <- grp_means(msa_skew, "metro_skew")
+
+# Sample size, p-value and significance level for each test (same order as the table rows).
+# Tests 2a-2c share one question, so they use the Bonferroni-adjusted alpha.
+aov_n   <- function(m) length(residuals(m))
+aov_p   <- function(m) broom::tidy(m)$p.value[1]
+test_n  <- c(nrow(occ_groups), aov_n(skew_group_aov), aov_n(p10_aov), aov_n(median_aov),
+             aov_n(p90_aov), aov_n(skew_region_aov), aov_n(gap_region_aov), round(retail_gap_cor$parameter) + 2)
+test_unit  <- c("occupations", "occupations", "metros", "metros", "metros", "metros", "states", "states")
+test_p     <- c(skew_t$p.value, aov_p(skew_group_aov), aov_p(p10_aov), aov_p(median_aov), aov_p(p90_aov),
+                aov_p(skew_region_aov), aov_p(gap_region_aov), retail_gap_cor$p.value)
+test_alpha <- c(0.05, 0.05, alpha_bonf, alpha_bonf, alpha_bonf, 0.05, 0.05, 0.05)
+
 hypothesis_results <- tibble(
   Test = c("1. One-sample t-test: log(pay skew) vs. 0",
            "1b. ANOVA: pay skew ~ occupation group",
@@ -352,6 +364,7 @@ hypothesis_results <- tibble(
            "2d. ANOVA: metro pay skew ~ region",
            "3. ANOVA: log pay gap (p90/p10) ~ region",
            "4. Correlation: log pay gap vs. retail share"),
+  `Sample Size (n)` = sprintf("%s %s", comma(test_n), test_unit),
   `H0 vs. H1` = c("H0: mean pay = median pay in a typical occupation | H1: mean > median (top earners pull it up)",
                   "H0: all occupation groups have the same skew | H1: at least one differs",
                   "H0: same mean p10 in every region | H1: at least one region differs",
@@ -365,6 +378,9 @@ hypothesis_results <- tibble(
     aov_stat(skew_group_aov), aov_stat(p10_aov), aov_stat(median_aov), aov_stat(p90_aov),
     aov_stat(skew_region_aov), aov_stat(gap_region_aov),
     sprintf("r = %.2f, t(%d) = %.2f, %s", retail_gap_cor$estimate, round(retail_gap_cor$parameter), retail_gap_cor$statistic, fmt_p(retail_gap_cor$p.value))),
+  `Decision` = if_else(test_p < test_alpha,
+                       sprintf("Reject H0 (p < alpha = %s)", if_else(test_alpha == 0.05, "0.05", sprintf("%.4f, Bonferroni", test_alpha))),
+                       sprintf("Fail to reject H0 (p >= alpha = %s)", if_else(test_alpha == 0.05, "0.05", sprintf("%.4f, Bonferroni", test_alpha)))),
   `Plain-English Conclusion` = c(
     sprintf("Reject H0. %.1f%% of occupations are right-skewed; mean pay is ~%.0f%% above the median on average (Wilcoxon agrees).",
             100 * mean(occ_groups$pay_skew > 1), 100 * (exp(skew_t$estimate) - 1)),
