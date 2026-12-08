@@ -953,7 +953,7 @@ server <- function(input, output, session) {
     g <- function(ind, col) s[[col]][s$industry == ind]
     req(nrow(s) == length(industry_levels))
     p(tags$b("Insight: "),
-      sprintf("Tech workers earn %s on average, %.1f times the median tech county (%s), because tech jobs cluster in a few high-paying counties, explaining the wide and top-heavy shape. Retail and healthcare gaps are much smaller (%s and %s).",
+      sprintf("Tech workers earn %s on average, %.1f times the median tech county (%s), because tech jobs cluster in a few high-paying counties, which explains the wide and top-heavy shape. Retail and healthcare gaps are much smaller (%s and %s).",
               usd(g("Information Tech Media", "wtd")), g("Information Tech Media", "wtd") / g("Information Tech Media", "unw"),
               usd(g("Information Tech Media", "unw")),
               percent(g("Retail Trade", "gap"), accuracy = 1), percent(g("Healthcare Social Assistance", "gap"), accuracy = 1)),
