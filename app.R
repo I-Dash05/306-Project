@@ -5,7 +5,7 @@
 #   0. Prerequisites: Make sure R (>= 4.1.0, recommended 4.4.x or 4.5.x) and
 #      RStudio Desktop are installed on your computer first, along with the
 #      required packages (run once inside the R Console):
-#        install.packages(c("shiny", "shinydashboard", "tidyverse", "scales", "broom"))
+#        install.packages(c("shiny", "shinydashboard", "tidyverse", "scales", "broom", "ggrepel"))
 #   1. Download the BLS CSVs into `data/` (run once in Terminal):
 #        Rscript fetch_bls_data.R
 #   2. Do NOT rename this file - leave it named `app.R` right next to the `data/`
@@ -39,6 +39,7 @@ library(tidyverse)
 library(lubridate)
 library(scales)
 library(broom)
+library(ggrepel)
 
 # Shared colorblind-safe ggplot2 theme (feel free to customize)
 theme_bls <- function(base_size = 12) {
@@ -271,6 +272,14 @@ industry_levels <- c("Total All Industries", "Retail Trade", "Healthcare Social 
 industry_labels <- c("All industries", "Retail", "Healthcare", "Info & Tech")
 industry_colors <- setNames(c("#A0AEC0", "#E69F00", "#009E73", "#0072B2"), industry_levels)
 
+# Chart 5: occupations found (with a pay premium) in at least 50 metros
+scatter_choices <- oews_msa_clean |>
+  filter(!is.na(metro_pay_premium)) |>
+  count(occ_title) |>
+  filter(n >= 50) |>
+  pull(occ_title) |> sort()
+region_colors <- c(Midwest = "#E69F00", Northeast = "#56B4E9", South = "#009E73", West = "#CC79A7")
+
 # ==============================================================================
 # STEP 2: RUN YOUR STATISTICAL HYPOTHESIS TESTS (Task 5A)
 # ==============================================================================
@@ -369,6 +378,10 @@ ui <- dashboardPage(
         div(class = "sidebar-card-title", icon("sliders-h"), " Chart Filters"),
         selectInput("selected_industry", "Highlight Industry (Chart 1 & Task 3 cards)", choices = filter_choices, selected = "Total All Industries"),
         sliderInput("min_emp", "Minimum County Employment", min = 0, max = 5000, value = 50, step = 50),
+        selectInput("scatter_occ", "Occupation (Chart 5)", choices = scatter_choices,
+                    selected = "Software Developers"),
+        sliderInput("scatter_min_emp", "Min. workers in metro (Chart 5)",
+                    min = 30, max = 2000, value = 500, step = 10)
       )
     ),
 
@@ -728,10 +741,10 @@ ui <- dashboardPage(
             uiOutput("chart_4_insight")
           ),
           box(
-            title = "Chart 5: TODO (e.g., Scatter / Bubble Plot or State Density)",
+            title = "Chart 5 (Q2): Metro Pay vs. Job Concentration",
             status = "primary", solidHeader = TRUE, width = 6,
-            plotOutput("chart_5", height = 330),
-            p(tags$b("Insight: "), "TODO: Write your plain-English insight for Chart 5.", style = "margin-top: 8px; color: #4a5568;")
+            plotOutput("chart_5", height = 380),
+            uiOutput("chart_5_insight")
           )
         ),
 
@@ -1276,7 +1289,66 @@ server <- function(input, output, session) {
     )
     
   })
-  output$chart_5 <- renderPlot({ placeholder_plot("TODO: Add Chart 5 (e.g., Scatter / Bubble Plot or State Density)") }, res = 96)
+  # Chart 5: for one occupation, each dot is a metro. x = location quotient
+  # (job concentration vs. the U.S.), y = metro median pay vs. U.S. median.
+  chart5_data <- reactive({
+    req(input$scatter_occ, input$scatter_min_emp)
+    oews_msa_clean |>
+      filter(occ_title == input$scatter_occ,
+             tot_emp >= input$scatter_min_emp,
+             !is.na(loc_quotient), loc_quotient > 0,
+             !is.na(metro_pay_premium)) |>
+      inner_join(state_lookup |> select(state_abbr, region), by = c("prim_state" = "state_abbr")) |>  # drops Puerto Rico
+      mutate(metro = str_remove(area_title, "-.*(?=,)"))  # "San Jose-Sunnyvale-..., CA" -> "San Jose, CA"
+  })
+
+  output$chart_5 <- renderPlot({
+    d <- chart5_data()
+    validate(need(nrow(d) >= 3, "Fewer than 3 metros meet the filter. Lower the minimum workers or pick another occupation."))
+    lab <- d |> slice_max(abs(metro_pay_premium), n = 4)
+
+    ggplot(d, aes(loc_quotient, metro_pay_premium, color = region)) +
+      geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+      geom_vline(xintercept = 1, linetype = "dashed", color = "grey50") +
+      geom_point(size = 2.4, alpha = 0.8) +
+      # Ring the labeled metros so each label clearly points at its dot
+      geom_point(data = lab, shape = 21, size = 3.6, stroke = 1, color = "#1a202c", fill = NA) +
+      # Dark text on a white box, pushed above (premium) or below (discount) the cloud of dots
+      geom_label_repel(data = lab, inherit.aes = FALSE,
+                       mapping = aes(loc_quotient, metro_pay_premium, label = metro),
+                       nudge_y = if_else(lab$metro_pay_premium >= 0, 0.08, -0.08),
+                       size = 3.2, color = "#1a202c", fill = alpha("white", 0.9),
+                       label.size = 0, label.padding = unit(0.15, "lines"),
+                       box.padding = 0.4, point.padding = 0.3, min.segment.length = 0,
+                       segment.color = "#4a5568", max.overlaps = Inf, seed = 1) +
+      scale_x_log10() +
+      scale_y_continuous(labels = label_percent(accuracy = 1), expand = expansion(mult = c(0.15, 0.15))) +
+      scale_color_manual(values = region_colors) +
+      labs(title = input$scatter_occ,
+           subtitle = sprintf("Each dot is a metro with at least %s workers in this job",
+                              comma(input$scatter_min_emp)),
+           x = "Location quotient (log scale; 1 = U.S. average)",
+           y = "Median pay vs. U.S. median",
+           color = "Region",
+           caption = "Source: U.S. Bureau of Labor Statistics, OEWS May 2024") +
+      theme_bls() +
+      theme(plot.title.position = "plot", plot.caption.position = "plot")
+  }, res = 96)
+
+  output$chart_5_insight <- renderUI({
+    d <- chart5_data()
+    req(nrow(d) >= 3)
+    r   <- cor(log(d$loc_quotient), d$metro_pay_premium)
+    hi  <- d |> slice_max(metro_pay_premium, n = 1, with_ties = FALSE)
+    lo  <- d |> slice_min(metro_pay_premium, n = 1, with_ties = FALSE)
+    dir <- if (r > 0.1) "tend to pay more" else if (r < -0.1) "tend to pay less" else "pay about the same"
+    p(tags$b("Insight: "),
+      sprintf("Across %d metros, places where this job is more concentrated %s (r = %.2f). %s pays %s %s the U.S. median; %s pays %s %s.",
+              nrow(d), dir, r,
+              hi$metro, percent(abs(hi$metro_pay_premium), accuracy = 1), if (hi$metro_pay_premium >= 0) "above" else "below",
+              lo$metro, percent(abs(lo$metro_pay_premium), accuracy = 1), if (lo$metro_pay_premium >= 0) "above" else "below"),
+      style = "margin-top: 8px; color: #4a5568;")
+  })
   output$chart_6 <- renderPlot({ placeholder_plot("TODO: Add Chart 6 (e.g., Choropleth Map, Treemap, or Beeswarm Plot)") }, res = 96)
 
   # --- TAB 3A OUTPUT: STATISTICAL HYPOTHESIS TESTS (Task 5A) ------------------
