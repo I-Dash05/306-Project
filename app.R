@@ -1573,6 +1573,8 @@ server <- function(input, output, session) {
              )) |>
       transmute(Term = term,
                 Estimate = sprintf("%.4f", estimate),
+                `Std. Error` = sprintf("%.4f", std.error),
+                `t-statistic` = sprintf("%.2f", statistic),
                 `95% CI` = sprintf("[%.3f, %.3f]", conf.low, conf.high),
                 `p-value` = fmt_p(p.value),
                 Significant = if_else(p.value < 0.05, "Yes", "No"),
