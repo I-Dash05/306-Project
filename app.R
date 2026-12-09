@@ -747,7 +747,8 @@ ui <- dashboardPage(
             title = "Task 3 Summary Table (Typical County vs. Typical Worker)",
             status = "info", solidHeader = TRUE, width = 5,
             tableOutput("task3_table"),
-            uiOutput("us000_check")
+            uiOutput("us000_check"),
+            uiOutput("us000_suppression")
           )
         ),
 
@@ -962,6 +963,18 @@ server <- function(input, output, session) {
               comma(bls_us000_emp), usd(bls_us000_pay),
               percent(us_check$our_pay_all / bls_us000_pay - 1, accuracy = 0.01),
               usd(us_check$our_pay_county), comma(us_check$our_emp_all - sum(qcew$annual_avg_emplvl[qcew$industry_code == "10"]))),
+      style = "margin-top: 8px; color: #4a5568; font-size: 12.5px;")
+  })
+
+  # Disclosure suppression:
+  output$us000_suppression <- renderUI({
+    n_cty <- n_distinct(qcew$area_fips)
+    cnt   <- qcew |> count(industry_clean) |> deframe()
+    p(tags$b("Disclosure suppression: "),
+      sprintf("The all-industries row is published for all %s of %s counties, so our total can match BLS exactly. Private industry rows are withheld in small counties where they could reveal a single employer: retail is published for %s counties, info & tech for %s, and healthcare for only %s. Workers in withheld counties are missing from the industry figures above but are included in BLS's national totals.",
+              comma(cnt[["Total All Industries"]]), comma(n_cty),
+              comma(cnt[["Retail Trade"]]), comma(cnt[["Information Tech Media"]]),
+              comma(cnt[["Healthcare Social Assistance"]])),
       style = "margin-top: 8px; color: #4a5568; font-size: 12.5px;")
   })
 
