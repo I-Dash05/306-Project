@@ -971,9 +971,8 @@ server <- function(input, output, session) {
     n_cty <- n_distinct(qcew$area_fips)
     cnt   <- qcew |> count(industry_clean) |> deframe()
     p(tags$b("Disclosure suppression: "),
-      sprintf("The all-industries row is published for all %s of %s counties, so our total can match BLS exactly. Private industry rows are withheld in small counties where they could reveal a single employer: retail is published for %s counties, info & tech for %s, and healthcare for only %s. Workers in withheld counties are missing from the industry figures above but are included in BLS's national totals.",
-              comma(cnt[["Total All Industries"]]), comma(n_cty),
-              comma(cnt[["Retail Trade"]]), comma(cnt[["Information Tech Media"]]),
+      sprintf("BLS hides industry data in small counties to protect employer privacy. Of %s counties, retail is reported in %s, tech in %s, and healthcare in %s, so the industry numbers above leave some workers out.",
+              comma(n_cty), comma(cnt[["Retail Trade"]]), comma(cnt[["Information Tech Media"]]),
               comma(cnt[["Healthcare Social Assistance"]])),
       style = "margin-top: 8px; color: #4a5568; font-size: 12.5px;")
   })
